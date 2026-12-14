@@ -1,7 +1,5 @@
 package com.ravijol1.ibuprofen
 
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -23,45 +21,67 @@ import kotlinx.coroutines.CancellationException
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-internal fun GradesScreen(auth: AuthRepository, profileUi: ProfileUi, onSessionExpired: () -> Unit) {
-    var data by remember { mutableStateOf<MobileGrades?>(null) }
+internal fun GradesScreen(auth: AuthRepository, profileUi: ProfileUi, onSessionExpired: () -> Unit, foregroundRevision: Int = 0) {
+    val student = profileUi.selected
+    val hasPlus = student?.let { it.plusEnabled || it.subscriptionStatus.equals("plus", true) } == true
+    val offline = LocalOffline.current
+    var data by remember(student?.uuid, student?.schoolYear, hasPlus) { mutableStateOf<MobileGrades?>(null) }
+    var saved by remember(student?.uuid) { mutableLongStateOf(0L) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var pages by remember { mutableIntStateOf(0) }
     var revision by remember { mutableIntStateOf(0) }
-    var showSourceInfo by remember { mutableStateOf(false) }
-    var semesterId by remember { mutableStateOf<Int?>(null) }
-    val student = profileUi.selected
-    val hasPlus = student?.let { it.plusEnabled || it.subscriptionStatus.equals("plus", true) } == true
-    LaunchedEffect(student?.uuid, hasPlus, revision) {
-        data = student?.let { auth.cachedGrades(it.uuid, hasPlus, it.schoolYear) }; error = null; pages = 0; loading = false; showSourceInfo = false; semesterId = null
+    var handled by remember { mutableIntStateOf(0) }
+    var showSourceInfo by remember(student?.uuid) { mutableStateOf(false) }
+    var semesterId by androidx.compose.runtime.saveable.rememberSaveable(student?.uuid, student?.schoolYear) { mutableStateOf<Int?>(null) }
+    LaunchedEffect(student?.uuid, student?.schoolYear, hasPlus, revision, foregroundRevision) {
+        error = null
         val child = student ?: return@LaunchedEffect
-        loading = true
-        try { data = auth.getMobileGrades(child.uuid, hasPlus, child.schoolYear) { pages = it }
+        val manual = revision != handled
+        handled = revision
+        if (data == null) data = auth.cachedGrades(child.uuid, hasPlus, child.schoolYear)
+        saved = auth.gradesSavedAt(child, hasPlus)
+        if (!manual && data != null && CachePolicy.fresh(saved, CachePolicy.GRADES)) return@LaunchedEffect
+        pages = 0
+        loading = data == null
+        try {
+            val fresh = auth.getMobileGrades(child.uuid, hasPlus, child.schoolYear) { pages = it }
+            if (fresh.historyComplete || data == null) {
+                data = fresh
+                saved = auth.gradesSavedAt(child, hasPlus)
+                if (fresh.subjects.none { subject -> subject.semesters.orEmpty().any { it.id == semesterId } }) semesterId = null
+            } else error = "Incomplete grade history"
         } catch (e: CancellationException) { throw e
         } catch (e: SessionExpiredException) { onSessionExpired()
         } catch (e: Exception) { error = e.message
         } finally { loading = false }
     }
-    LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
-        item { ScreenTitle("Grades", onRefresh = { if (student == null) profileUi.onRetry() else revision++ }, loading = loading || profileUi.loading) }
+    LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
+        item { ScreenTitle("Grades", onRefresh = { if (student == null) profileUi.onRetry() else revision++ }, loading = loading || profileUi.loading) {
+            if (data != null) SyncIcon(saved, offline, error != null)
+            if (data?.source == GradeSource.Notifications) ActionIcon(R.drawable.ic_info, "About notification grades") { showSourceInfo = true }
+        } }
         if (student == null) item { StudentSelector(profileUi) }
-        item { Text("Written: red · Oral: blue · Other: green", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         if (student != null) {
             if (loading) item {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (pages > 0) Text("Refreshing grade history…", style = MaterialTheme.typography.bodySmall)
             }
-            error?.let { message -> item { ErrorNotice(message) { revision++ } } }
-            if (data != null && (loading || error != null)) item { Text("Showing saved grades while refreshing. They may be out of date.", style = MaterialTheme.typography.bodySmall) }
+            if (data == null) error?.let { message -> item { ErrorNotice(message) { revision++ } } }
             data?.let { grades ->
                 item {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(student.schoolYear.orEmpty(), Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
+                        FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            listOf("Written", "Oral", "Other").forEach { label ->
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Surface(Modifier.size(7.dp), shape = androidx.compose.foundation.shape.CircleShape, color = gradeColor(label)) {}
+                                    Text(label, style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                        Text(student.schoolYear.orEmpty(), style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        if (grades.source == GradeSource.Notifications) TextButton(onClick = { showSourceInfo = true }) { Text("From notifications ⓘ") }
                     }
-                    grades.notice?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     if (!grades.historyComplete) Text("Some history could not be loaded. Refresh to try again.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                     if (grades.source == GradeSource.Plus) {
@@ -86,6 +106,7 @@ internal fun GradesScreen(auth: AuthRepository, profileUi: ProfileUi, onSessionE
     if (showSourceInfo) ModalBottomSheet(onDismissRequest = { showSourceInfo = false }) {
         Column(Modifier.fillMaxWidth().padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Grades from notifications", style = MaterialTheme.typography.titleLarge)
+            data?.notice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             Text("These grades are recovered from your account’s grade notifications. Retakes, changed or deleted grades, and grades without notifications may be missing.")
             Text("Dates come from notifications. Estimated averages use recovered numeric grades only and may differ from the actual gradebook.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(24.dp))
@@ -105,15 +126,10 @@ private fun gradeCategory(grade: GradeItem): String {
 @Composable
 private fun GradeValue(grade: GradeItem, replaced: Boolean = false) {
     val category = gradeCategory(grade)
-    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-    val color = when (category) {
-        "Written" -> if (dark) Color(0xFFFF8A80) else Color(0xFFB3261E)
-        "Oral" -> if (dark) Color(0xFF82B1FF) else Color(0xFF1557B0)
-        else -> if (dark) Color(0xFF80CBC4) else Color(0xFF176B38)
-    }
+    val color = gradeColor(category)
     Box(Modifier.semantics { contentDescription = "$category grade ${grade.value ?: "unknown"}${if (replaced) ", replaced" else ""}" },
         contentAlignment = Alignment.Center) {
-        Text(grade.value ?: "—", Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+        Text(grade.value ?: "—", Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
             style = MaterialTheme.typography.bodyLarge,
             textDecoration = if (replaced) TextDecoration.LineThrough else TextDecoration.None,
             color = color)
@@ -139,15 +155,25 @@ private fun SubjectGradeRow(subject: SubjectGrades, source: GradeSource, semeste
             val final = if (semesterId == null) subject.finalGrade.gradeValue() else semester?.finalGrade.gradeValue()
             val labels = listOfNotNull(average?.let { "${if (source == GradeSource.Notifications) "Est. avg" else "Avg"} $it" },
                 final?.let { "Final $it" })
-            if (labels.isNotEmpty()) Text(labels.joinToString(" · "), style = MaterialTheme.typography.labelSmall,
+            if (labels.isNotEmpty()) Text(labels.joinToString(" · "), textAlign = androidx.compose.ui.text.style.TextAlign.End, style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
 
         }
         if (ordered.isEmpty()) Text(if (subject.isExcused) "Excused" else "No grades yet", style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
-        else Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        else FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             ordered.forEach { grade -> GradeValue(grade, grade.id in replaced) }
         }
         HorizontalDivider(Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
+    }
+}
+
+@Composable
+private fun gradeColor(category: String): Color {
+    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    return when (category) {
+        "Written" -> if (dark) Color(0xFFFF8A80) else Color(0xFFB3261E)
+        "Oral" -> if (dark) Color(0xFF82B1FF) else Color(0xFF1557B0)
+        else -> if (dark) Color(0xFF80CBC4) else Color(0xFF176B38)
     }
 }

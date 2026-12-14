@@ -12,9 +12,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.ui.unit.dp
@@ -38,7 +35,8 @@ internal fun PublicTimetableScreen(
     schoolError: String?,
     onReloadSchool: () -> Unit,
     settings: SettingsStore,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    foregroundRevision: Int = 0
 ) {
     val repository = NetworkProvider.repository
     var mode by rememberSaveable { mutableStateOf(ScheduleView.Class) }
@@ -52,73 +50,106 @@ internal fun PublicTimetableScreen(
         meta?.schoolKey?.let { settings.setPublicWeekView(it, weekly) }
     }
     var selectedDay by rememberSaveable { mutableStateOf<String?>(null) }
+    val now = rememberSchoolClock()
+    val today = now.toLocalDate()
+    var pickerMode by remember { mutableStateOf(mode) }
     var showPicker by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var refreshVersion by remember { mutableIntStateOf(0) }
+    val offline = LocalOffline.current
+    var saved by remember(mode, classId, teacher, room, weekId) { mutableLongStateOf(0L) }
+    var handled by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var failure by remember { mutableStateOf<String?>(null) }
     var failedClasses by remember { mutableStateOf<List<ClassInfo>>(emptyList()) }
-    var displayedWeek by remember { mutableStateOf<TimetableWeek?>(null) }
-    val schoolWeeks = remember(meta?.schoolKey) { mutableStateMapOf<Int, SchoolTimetables>() }
+    var displayedWeek by remember(meta?.schoolKey, mode, classId, teacher, room, weekId) { mutableStateOf<TimetableWeek?>(null) }
+    var directory by remember(meta?.schoolKey) { mutableStateOf<PublicDirectory?>(null) }
     val entity = when (mode) {
         ScheduleView.Class -> meta?.classes?.firstOrNull { it.id == classId }?.label
         ScheduleView.Teacher -> teacher
         ScheduleView.Room -> room
     }
-    val loadedWeeks = schoolWeeks.toMap()
-    val knownWeeks = remember(loadedWeeks) { loadedWeeks.values.flatMap { it.weeks } }
-    val options = remember(mode, meta, knownWeeks) { when (mode) {
+    val options = remember(pickerMode, meta, directory) { when (pickerMode) {
         ScheduleView.Class -> meta?.classes.orEmpty().map { it.label }
-        ScheduleView.Teacher -> TimetableAggregation.teachers(knownWeeks)
-        ScheduleView.Room -> TimetableAggregation.rooms(knownWeeks)
+        ScheduleView.Teacher -> directory?.teachers.orEmpty()
+        ScheduleView.Room -> directory?.rooms.orEmpty()
     } }
-    fun refresh(retryMissing: Boolean = false) {
-        if (retryMissing) schoolWeeks.remove(weekId) else {
-            repository.clearAllCaches()
-            schoolWeeks.clear()
-        }
+    fun refresh() {
+        // Refresh network data without removing the last successful disk/UI snapshot.
+        repository.clearAllCaches()
         refreshVersion++
-        if (meta == null) onReloadSchool()
+        onReloadSchool()
     }
 
     LaunchedEffect(meta?.classes) {
         if (meta != null && meta.classes.none { it.id == classId }) classId = null
     }
 
-    // Compose cancels obsolete requests on mode, selection, week, or refresh changes.
-    LaunchedEffect(meta?.schoolKey, mode, classId, teacher, room, weekId, refreshVersion) {
-        displayedWeek = null
+    fun showWeek(week: TimetableWeek?) {
+        displayedWeek = week
+        week?.let {
+            if (selectedDay == null || it.days.none { day -> day.date.toString() == selectedDay }) {
+                val today = LocalDate.now(SCHOOL_ZONE)
+                selectedDay = (it.days.firstOrNull { day -> day.date == today && day.date.dayOfWeek !in setOf(DayOfWeek.SATURDAY, DayOfWeek.SUNDAY) }
+                    ?: it.days.firstOrNull { day -> day.date.dayOfWeek !in setOf(DayOfWeek.SATURDAY, DayOfWeek.SUNDAY) }
+                    ?: it.days.firstOrNull())?.date?.toString()
+            }
+        }
+    }
+    // Obsolete selections are cancelled; refreshing the same selection keeps its content visible.
+    LaunchedEffect(meta?.schoolKey, mode, classId, teacher, room, weekId, refreshVersion, foregroundRevision) {
         failure = null
         failedClasses = emptyList()
         progress = null
         loading = false
         val school = meta ?: return@LaunchedEffect
-        if (mode == ScheduleView.Class && classId == null) return@LaunchedEffect
+        val requestedWeek = if (weekId == 0) school.currentWeekId ?: 0 else weekId
+        if (directory == null) directory = repository.cachedDirectory(school.schoolKey)
+        if (entity == null) return@LaunchedEffect
+        if (displayedWeek == null) {
+            showWeek(when (mode) {
+                ScheduleView.Class -> repository.cachedTimetableWeek(school.schoolKey, classId!!, requestedWeek)
+                ScheduleView.Teacher -> teacher?.let { repository.cachedEntityWeek(school.schoolKey, "teacher", it, requestedWeek) }
+                ScheduleView.Room -> room?.let { repository.cachedEntityWeek(school.schoolKey, "room", it, requestedWeek) }
+            })
+        }
+        val manual = refreshVersion != handled
+        handled = refreshVersion
+        val suffix = when (mode) {
+            ScheduleView.Class -> "class:$classId:$requestedWeek"
+            ScheduleView.Teacher -> teacher?.let { "teacher:$it:$requestedWeek" }
+            ScheduleView.Room -> room?.let { "room:$it:$requestedWeek" }
+        }
+        val cacheId = suffix ?: "directory"
+        saved = repository.savedAt(school.schoolKey, cacheId)
+        if (!manual) {
+            if (displayedWeek != null && CachePolicy.fresh(saved, CachePolicy.PUBLIC)) return@LaunchedEffect
+        }
         loading = true
         try {
-            displayedWeek = when (mode) {
-                ScheduleView.Class -> repository.loadTimetableWeek(school.schoolKey, classId!!, weekId)
+            when (mode) {
+                ScheduleView.Class -> showWeek(repository.loadTimetableWeek(school.schoolKey, classId!!, requestedWeek, refresh = true))
                 else -> {
-                    val result = schoolWeeks[weekId] ?: repository.loadSchoolTimetables(school.schoolKey, school.classes, weekId) { done, total ->
-                        progress = done to total
-                    }.also { schoolWeeks[weekId] = it }
+                    val (choices, result) = repository.publicDirectory(school, requestedWeek) { done, total -> progress = done to total }
+                    directory = choices
                     failedClasses = result.failedClasses
-                    check(result.weeks.isNotEmpty()) { "Could not load the school timetables. Please try again." }
-                    when (mode) {
-                        ScheduleView.Teacher -> teacher?.let { withContext(Dispatchers.Default) { TimetableAggregation.forTeacher(result.weeks, it) } }
-                        ScheduleView.Room -> room?.let { withContext(Dispatchers.Default) { TimetableAggregation.forRoom(result.weeks, it) } }
-                        else -> null
+                    val selected = if (mode == ScheduleView.Teacher) teacher else room
+                    if (selected != null) {
+                        val kind = if (mode == ScheduleView.Teacher) "teacher" else "room"
+                        val fresh = withContext(Dispatchers.Default) {
+                            if (mode == ScheduleView.Teacher) TimetableAggregation.forTeacher(result.weeks, selected)
+                            else TimetableAggregation.forRoom(result.weeks, selected)
+                        }
+                        // A partial scan must not replace a previously complete teacher/room timetable.
+                        if (result.failedClasses.isEmpty() && fresh != null) {
+                            repository.saveEntityWeek(school.schoolKey, kind, selected, requestedWeek, fresh)
+                            showWeek(fresh)
+                        } else if (displayedWeek == null) showWeek(fresh)
                     }
                 }
             }
-            displayedWeek?.let { week ->
-                if (selectedDay == null || week.days.none { it.date.toString() == selectedDay }) {
-                    val today = LocalDate.now(SCHOOL_ZONE)
-                    selectedDay = (week.days.firstOrNull { it.date == today && it.date.dayOfWeek !in setOf(DayOfWeek.SATURDAY, DayOfWeek.SUNDAY) }
-                        ?: week.days.firstOrNull { it.date.dayOfWeek !in setOf(DayOfWeek.SATURDAY, DayOfWeek.SUNDAY) } ?: week.days.firstOrNull())?.date?.toString()
-                }
-            }
+            saved = repository.savedAt(school.schoolKey, cacheId)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -145,57 +176,33 @@ internal fun PublicTimetableScreen(
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Column(Modifier.fillMaxWidth().heightIn(max = headerLimit).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Timetable", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                Text(meta?.schoolName ?: "eAsistent", style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE), maxLines = 1, overflow = TextOverflow.Clip)
-            }
-            IconButton(onClick = { refresh() }, enabled = !loading && !schoolLoading,
-                modifier = Modifier.semantics { contentDescription = "Refresh timetable" }) {
-                Text("↻", style = MaterialTheme.typography.headlineMedium)
+        ScreenTitle("Timetable", meta?.schoolName ?: "eAsistent", { refresh() }, loading || schoolLoading) {
+            if (week != null) SyncIcon(saved, offline, message != null)
+        }
+        OutlinedCard(onClick = { pickerMode = mode; query = ""; showPicker = true }, modifier = Modifier.fillMaxWidth(), enabled = meta != null) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(entity?.let { "${mode.label} · $it" } ?: "Choose a ${mode.label.lowercase()}", style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f).basicMarquee(iterations = Int.MAX_VALUE), maxLines = 1)
+                Icon(androidx.compose.ui.res.painterResource(R.drawable.ic_expand_more), "Choose timetable")
             }
         }
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-            ScheduleView.entries.forEachIndexed { index, view ->
-                SegmentedButton(selected = mode == view, onClick = {
-                    if (mode != view) { mode = view; showPicker = true; query = "" }
-                }, shape = SegmentedButtonDefaults.itemShape(index, ScheduleView.entries.size), label = { Text(view.label) })
-            }
-        }
-        OutlinedCard(onClick = { query = ""; showPicker = true }, modifier = Modifier.fillMaxWidth(), enabled = meta != null) {
-            Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(mode.label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(entity ?: "Choose a ${mode.label.lowercase()}", style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE), maxLines = 1, overflow = TextOverflow.Clip)
-                }
-                Icon(painter = androidx.compose.ui.res.painterResource(R.drawable.ic_expand_more), contentDescription = null)
-            }
-        }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { previousWeek?.let { weekId = it } }, enabled = previousWeek != null,
-                modifier = Modifier.semantics { contentDescription = "Previous week" }) { Text("‹", style = MaterialTheme.typography.headlineMedium) }
-            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                WeekCalendarLabel(week?.let { anchor -> weeks.associate { id -> anchor.weekStart.plusWeeks((id - shownId).toLong()) to id } }.orEmpty(),
-                    week?.weekStart, onSelect = { weekId = it },
-                    label = week?.let { "${it.weekStart.format(shortDate)} – ${it.weekEnd.format(shortDate)}" }
-                        ?: if (weekId == 0) "Current week" else "Week $weekId")
-                if (shownId != currentWeek) TextButton(onClick = { weekId = currentWeek }) { Text("This week") }
-            }
-            IconButton(onClick = { nextWeek?.let { weekId = it } }, enabled = nextWeek != null,
-                modifier = Modifier.semantics { contentDescription = "Next week" }) { Text("›", style = MaterialTheme.typography.headlineMedium) }
-        }
-        if (loading || schoolLoading) {
+        WeekBar(week?.let { anchor -> weeks.associate { id -> anchor.weekStart.plusWeeks((id - shownId).toLong()) to id } }.orEmpty(),
+            week?.weekStart, week?.let { "${it.weekStart.format(shortDate)} – ${it.weekEnd.format(shortDate)}" }
+                ?: if (weekId == 0) "Current week" else "Week $weekId",
+            previousWeek, nextWeek, { weekId = it },
+            if (shownId != currentWeek || (!weekView && weekdays.any { it.date == today } && selectedDay != today.toString())) ({
+                weekId = currentWeek; selectedDay = today.toString(); chooseView(false)
+            }) else null)
+        if ((loading || schoolLoading) && week == null) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
             Text(progress?.let { "Loading school timetables · ${it.first}/${it.second}" } ?: "Loading timetable…",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (message != null) ErrorNotice(message) { refresh() }
+        if (message != null && week == null) ErrorNotice(message) { refresh() }
         if (failedClasses.isNotEmpty() && failure == null) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Incomplete: ${failedClasses.size} classes unavailable", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                TextButton(onClick = { refresh(retryMissing = true) }) { Text("Retry") }
+                TextButton(onClick = { refresh() }) { Text("Retry") }
             }
         }
         }
@@ -219,7 +226,7 @@ internal fun PublicTimetableScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     val cells = day.lessonsByPeriod.filterIsInstance<PeriodCell.WithLessons>()
                     if (cells.isEmpty()) item { ScheduleEmptyState("No lessons scheduled", "Try another day or week.") }
-                    items(cells) { cell -> LessonPeriodCard(cell, showClasses = mode != ScheduleView.Class) }
+                    items(cells) { cell -> LessonPeriodCard(cell, day.date, now, showClasses = mode != ScheduleView.Class) }
                 }
             }
         } else if (!loading && !schoolLoading && message == null) {
@@ -234,19 +241,41 @@ internal fun PublicTimetableScreen(
     }
 
     if (showPicker) {
+        var scanning by remember { mutableStateOf(false) }
+        var scanError by remember { mutableStateOf(false) }
+        var scanProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+        LaunchedEffect(pickerMode != ScheduleView.Class, meta, shownId, foregroundRevision) {
+            val school = meta ?: return@LaunchedEffect
+            if (pickerMode == ScheduleView.Class) return@LaunchedEffect
+            if (directory != null && CachePolicy.fresh(repository.savedAt(school.schoolKey, "directory"), CachePolicy.DIRECTORY)) return@LaunchedEffect
+            scanning = true
+            scanError = false
+            try {
+                directory = repository.publicDirectory(school, shownId) { done, total -> scanProgress = done to total }.first
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { scanError = true }
+            finally { scanning = false }
+        }
         ModalBottomSheet(onDismissRequest = { showPicker = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-            Text("Choose a ${mode.label.lowercase()}", Modifier.padding(horizontal = 24.dp), style = MaterialTheme.typography.titleLarge)
-            OutlinedTextField(query, onValueChange = { query = it }, label = { Text("Search ${mode.plural}") },
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+                ScheduleView.entries.forEachIndexed { index, view ->
+                    SegmentedButton(selected = pickerMode == view, onClick = {
+                        if (pickerMode != view) { pickerMode = view; query = "" }
+                    }, shape = SegmentedButtonDefaults.itemShape(index, ScheduleView.entries.size), label = { Text(view.label) })
+                }
+            }
+            OutlinedTextField(query, onValueChange = { query = it }, label = { Text("Search ${pickerMode.plural}") },
                 singleLine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 16.dp))
-            if (loading && options.isEmpty()) {
+            if (scanning && options.isEmpty()) {
                 LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 24.dp))
-                Text(progress?.let { "Loading ${it.first}/${it.second} classes…" } ?: "Loading choices…", Modifier.padding(24.dp))
+                Text(scanProgress?.let { "Loading ${it.first}/${it.second} classes…" } ?: "Loading choices…", Modifier.padding(24.dp))
             }
             val filtered = options.filter { it.contains(query.trim(), ignoreCase = true) }
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 400.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
                 items(filtered, key = { it }) { option ->
                     TextButton(onClick = {
-                        when (mode) {
+                        mode = pickerMode
+                        when (pickerMode) {
                             ScheduleView.Class -> {
                                 classId = meta?.classes?.firstOrNull { it.label == option }?.id
                                 settings.selectedPublicClassId = classId
@@ -259,9 +288,9 @@ internal fun PublicTimetableScreen(
                         Text(option, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), color = MaterialTheme.colorScheme.onSurface)
                     }
                 }
-                if (filtered.isEmpty() && !loading) item {
-                    Text(if (message != null) "Could not load choices. Close this sheet and try again."
-                        else if (query.isNotBlank()) "No matches" else "No ${mode.plural} found for this week.", Modifier.padding(24.dp))
+                if (filtered.isEmpty() && !scanning) item {
+                    Text(if (scanError) "Could not load choices. Close this sheet and try again."
+                        else if (query.isNotBlank()) "No matches" else "No ${pickerMode.plural} found for this week.", Modifier.padding(24.dp))
                 }
             }
         }

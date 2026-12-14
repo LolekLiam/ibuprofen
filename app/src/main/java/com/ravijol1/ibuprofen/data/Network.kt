@@ -30,7 +30,11 @@ object NetworkProvider {
             .create(EAsistentApi::class.java)
     }
 
-    val repository: TimetableRepository by lazy { TimetableRepository(api) }
+    private var publicCache: PublicTimetableCache? = null
+    fun initializeCache(context: android.content.Context) {
+        publicCache = PublicTimetableCache(java.io.File(context.applicationContext.noBackupFilesDir, "public-timetables"))
+    }
+    val repository: TimetableRepository by lazy { TimetableRepository(api, publicCache) }
 
     fun getProxyApi(baseUrl: String): IbuprofenProxyApi? {
         if (baseUrl.isBlank()) return null

@@ -89,6 +89,11 @@ class SettingsStore(context: Context) {
         if (prefs.getString("admin_server", null) == server) prefs.edit { remove("admin_token"); remove("admin_server") }
     }
 
+    fun preferredChild(account: String?) = account?.let { prefs.getString("preferred_child:$it", null) }
+    fun rememberChild(account: String?, uuid: String) {
+        if (account != null) prefs.edit { putString("preferred_child:$account", uuid) }
+    }
+
     fun clearChild() {
         selectedChildUuid = null
         selectedChildStudentId = null

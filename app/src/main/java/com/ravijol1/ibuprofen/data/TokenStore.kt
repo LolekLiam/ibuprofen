@@ -4,7 +4,12 @@ import android.content.Context
 import androidx.core.content.edit
 
 class TokenStore(context: Context) : AuthSessionStore {
+    private val app = context.applicationContext
     private val prefs = SecurePreferences.open(context, PREF_NAME)
+
+    override var sessionGeneration: String?
+        get() = prefs.getString("session_generation", null)
+        set(value) { prefs.edit { putString("session_generation", value) } }
 
     override var accessToken: String?
         get() = prefs.getString(KEY_ACCESS, null)
@@ -39,15 +44,70 @@ class TokenStore(context: Context) : AuthSessionStore {
             prefs.edit { putString("device_id", it) }
         }
 
-    override fun readGrades(key: String): String? = prefs.getString("grades:$key", null)
-    override fun writeGrades(key: String, value: String) { prefs.edit { putString("grades:$key", value) } }
+    override fun readGrades(key: String): String? = synchronized(lock) { cache().getString("grades:$key", null) }
+    override fun writeGrades(key: String, value: String) { save("grades:$key", value) }
+
+    override fun readSchedule(key: String): String? = synchronized(lock) { cache().getString("schedule:$key", null) }
+    override fun writeSchedule(key: String, value: String) { save("schedule:$key", value) }
+
+    override fun savedAt(key: String) = synchronized(lock) { cache().getLong("time:$key", 0L) }
+    private fun cache(): android.content.SharedPreferences {
+        existing?.let { return it }
+        val storage = SecurePreferences.open(app, "offline_school_data")
+        if (!prefs.getBoolean("cache_migrated", false)) {
+            val legacy = prefs.all.filterKeys { it.startsWith("grades:") || it.startsWith("schedule:") }
+            val migration = storage.edit()
+            legacy.forEach { (key, value) -> if (value is String && !storage.contains(key)) migration.putString(key, value) }
+            if (migration.commit()) prefs.edit {
+                legacy.keys.forEach { remove(it) }
+                putBoolean("cache_migrated", true)
+            }
+        }
+        entries.clear()
+        storage.all.forEach { (key, value) ->
+            if (value is String) entries[key] = CacheEntry(storage.getLong("time:$key", 0L), value.toByteArray().size.toLong())
+        }
+        existing = storage
+        return storage
+    }
+
+    private fun save(key: String, value: String) = synchronized(lock) {
+        val storage = cache()
+        val now = System.currentTimeMillis()
+        val bytes = value.toByteArray().size.toLong()
+        if (bytes > LIMIT) return@synchronized
+        entries[key] = CacheEntry(now, bytes)
+        storage.edit {
+            putString(key, value)
+            putLong("time:$key", now)
+            CachePolicy.evictions(entries, LIMIT, now).forEach {
+                entries.remove(it)
+                remove(it)
+                remove("time:$it")
+            }
+        }
+    }
+
+    internal fun cacheBytes() = synchronized(lock) {
+        cache()
+        entries.values.sumOf { it.bytes }
+    }
+    internal fun clearCache() = synchronized(lock) {
+        cache().edit { clear() }
+        entries.clear()
+    }
 
     override fun clear() {
         val id = deviceId
-        prefs.edit { clear(); putString("device_id", id) }
+        clearCache()
+        prefs.edit { clear(); putString("device_id", id); putString("session_generation", java.util.UUID.randomUUID().toString()) }
     }
 
     companion object {
+        private const val LIMIT = 8L * 1024 * 1024
+        private val entries = mutableMapOf<String, CacheEntry>()
+        private val lock = Any()
+        private var existing: android.content.SharedPreferences? = null
         private const val PREF_NAME = "auth_tokens"
         private const val KEY_ACCESS = "access_token"
         private const val KEY_ACCESS_EXP = "access_exp"

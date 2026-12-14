@@ -22,10 +22,10 @@ internal fun ScreenTitle(title: String, subtitle: String? = null, onRefresh: (()
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-            subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            subtitle?.let { Text(it, Modifier.basicMarquee(), maxLines = 1, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         actions?.invoke()
-        if (onRefresh != null) TextButton(onClick = onRefresh, enabled = !loading) { Text("Refresh") }
+        if (onRefresh != null) ActionIcon(R.drawable.ic_refresh, "Refresh $title", !loading, onRefresh)
     }
 }
 

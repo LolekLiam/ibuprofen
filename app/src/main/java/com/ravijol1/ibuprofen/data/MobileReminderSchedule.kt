@@ -14,5 +14,5 @@ internal suspend fun mobileReminderWeek(context: Context): TimetableWeek? {
     if (auth.currentSession() == null) return null
     val child = ChildProfile(uuid, studentId, settings.selectedChildClassId, null, null, null, null)
     val start = LocalDate.now(ZoneId.of("Europe/Ljubljana"))
-    return auth.getPersonalSchedule(child, start, start.plusDays(6)).week
+    return auth.getPersonalSchedule(child, start, start.plusDays(6), persist = false).week
 }

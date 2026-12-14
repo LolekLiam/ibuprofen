@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -14,14 +15,17 @@ import com.ravijol1.ibuprofen.data.*
 import java.time.format.DateTimeFormatter
 
 @Composable
-internal fun LessonPeriodCard(cell: PeriodCell.WithLessons, showClasses: Boolean = false) {
+internal fun LessonPeriodCard(cell: PeriodCell.WithLessons, date: java.time.LocalDate, now: java.time.ZonedDateTime, showClasses: Boolean = false) {
     val clock = DateTimeFormatter.ofPattern("HH:mm")
-    val hasDetails = cell.lessons.any { it.changeKind != null || it.isCancelled || it.assessment != null || it.homework.orEmpty().isNotEmpty() }
+    val hasDetails = cell.lessons.any { it.notes.isNotEmpty() || it.changeKind != null || it.isCancelled || it.assessment != null || it.homework.orEmpty().isNotEmpty() }
     var showChanges by remember(cell) { mutableStateOf(false) }
     val interaction = if (!hasDetails) Modifier else Modifier.clickable(role = Role.Button,
         onClickLabel = "Show lesson details", onClick = { showChanges = true })
-    Card(Modifier.fillMaxWidth().padding(vertical = 4.dp).then(interaction),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+    val today = date == now.toLocalDate()
+    val current = today && now.toLocalTime() >= cell.timeRange.start && now.toLocalTime() < cell.timeRange.endInclusive && cell.lessons.any { !it.isCancelled }
+    val past = today && now.toLocalTime() >= cell.timeRange.endInclusive
+    Card(Modifier.fillMaxWidth().alpha(if (past) 0.78f else 1f).then(interaction),
+        colors = CardDefaults.cardColors(containerColor = if (current) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainer)) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = MaterialTheme.shapes.small) {
@@ -46,15 +50,13 @@ internal fun LessonPeriodCard(cell: PeriodCell.WithLessons, showClasses: Boolean
                             lesson.room?.let { "Room $it" }, lesson.sourceClassLabel.takeUnless { showClasses }, lesson.groupLabel)
                         if (details.isNotEmpty()) Text(details.joinToString(" · "),
                             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        lesson.changeKind?.let { kind ->
-                            Text("${kind.label} ⓘ", color = MaterialTheme.colorScheme.tertiary,
-                                style = MaterialTheme.typography.labelLarge)
-                        }
-                        if (lesson.changeKind == null) lesson.notes.distinct().forEach { note ->
-                            Text(note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        lessonWorkSummary(lesson.assessment, lesson.homework.orEmpty()).takeIf(String::isNotBlank)?.let {
-                            Text("$it ⓘ", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                        if (lesson.changeKind != null || lesson.assessment != null || lesson.homework.isNotEmpty() || lesson.notes.isNotEmpty()) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                lesson.changeKind?.let { LessonFlag(it.label, MaterialTheme.colorScheme.tertiary) }
+                                if (lesson.assessment != null) LessonFlag("Assessment", MaterialTheme.colorScheme.error)
+                                if (lesson.homework.isNotEmpty()) LessonFlag("Homework", MaterialTheme.colorScheme.primary)
+                                if (lesson.notes.isNotEmpty()) LessonFlag("Notes", MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                         if (lesson.isCancelled) Text("Cancelled", color = MaterialTheme.colorScheme.error,
                             style = MaterialTheme.typography.labelLarge)
@@ -102,5 +104,13 @@ private fun LessonDetailsSheet(cell: PeriodCell.WithLessons, onDismiss: () -> Un
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun LessonFlag(label: String, color: androidx.compose.ui.graphics.Color) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Surface(Modifier.size(6.dp), shape = androidx.compose.foundation.shape.CircleShape, color = color) {}
+        Text(label, style = MaterialTheme.typography.labelMedium, color = color)
     }
 }

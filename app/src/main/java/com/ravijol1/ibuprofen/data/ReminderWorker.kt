@@ -22,7 +22,10 @@ class ReminderWorker(appContext: Context, params: WorkerParameters) : CoroutineW
         } catch (error: CancellationException) {
             throw error
         } catch (_: SessionExpiredException) {
-            ReminderAlarms.cancelAll(applicationContext)
+            // A delayed failure from an old worker must not remove a newer login's alarms.
+            if (AuthRepository(NetworkProvider.authApi, TokenStore(applicationContext)).currentSession() == null) {
+                ReminderAlarms.cancelAll(applicationContext)
+            }
             Result.success()
         } catch (_: Exception) {
             // Preserve alarms from the last successful fetch. WorkManager retries without cancelling itself.
@@ -39,7 +42,14 @@ class ReminderWorker(appContext: Context, params: WorkerParameters) : CoroutineW
             ctx.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()
 
         fun enable(ctx: Context) {
-            if (!SettingsStore(ctx).remindersEnabled) return
+            val settings = SettingsStore(ctx)
+            if (!settings.remindersEnabled) return
+            // The preference survives logout, but alarms must wait for an authenticated student.
+            if (settings.selectedChildUuid == null ||
+                AuthRepository(NetworkProvider.authApi, TokenStore(ctx)).currentSession() == null) {
+                disable(ctx)
+                return
+            }
             ReminderAlarms.restore(ctx)
             val constraints = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
             WorkManager.getInstance(ctx).enqueueUniquePeriodicWork(PERIODIC_WORK_NAME, ExistingPeriodicWorkPolicy.KEEP,

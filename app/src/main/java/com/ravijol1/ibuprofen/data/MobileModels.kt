@@ -7,7 +7,7 @@ import java.time.LocalDate
 import java.time.LocalTime
 
 // DTOs follow the supplied mobile capture. Optional fields vary by event type.
-data class SchoolWeeksResponse(val items: List<MobileSchoolWeek> = emptyList())
+data class SchoolWeeksResponse(val items: List<MobileSchoolWeek>, val error: JsonElement? = null)
 data class MobileSchoolWeek(
     @SerializedName("week_index") val index: Int,
     val current: Boolean,
@@ -15,10 +15,16 @@ data class MobileSchoolWeek(
     val to: String,
     val days: List<MobileSchoolDay> = emptyList()
 )
+// Mobile school-week ranges usually end on Friday; retain that week over the weekend.
+internal fun schoolWeeksAtDate(weeks: List<MobileSchoolWeek>, today: LocalDate): List<MobileSchoolWeek> = weeks.map {
+    val from = LocalDate.parse(it.from)
+    it.copy(current = today in from..maxOf(LocalDate.parse(it.to), from.plusDays(6)))
+}
+
 data class MobileSchoolDay(val id: Int, val date: String, val name: String?,
     @SerializedName("short_name") val shortName: String?, val current: Boolean)
 
-data class MobileTimetableResponse(val schedule: List<MobilePeriod> = emptyList(), val events: List<MobileEvent> = emptyList())
+data class MobileTimetableResponse(val schedule: List<MobilePeriod>, val events: List<MobileEvent>, val error: JsonElement? = null)
 data class MobilePeriod(val name: String?, @SerializedName("short_name") val shortName: String?, val from: String, val to: String)
 data class MobileSubject(@SerializedName("subject_id") val id: Long?, val title: String?,
     @SerializedName("title_short") val shortTitle: String?)
@@ -52,7 +58,10 @@ data class PersonalSchedule(val week: TimetableWeek, val events: List<MobileEven
 object MobileTimetableMapper {
     fun map(response: MobileTimetableResponse, child: ChildProfile, start: LocalDate, end: LocalDate): PersonalSchedule {
         require(!end.isBefore(start))
-        val inRange = response.events.filter { LocalDate.parse(it.date) in start..end }.distinctBy { it.slug }
+        if (response.error != null && !response.error.isJsonNull) throw MobileProtocolException("Could not load the schedule.")
+        val events = requireNotNull(response.events) { "Missing timetable events." }
+        requireNotNull(response.schedule) { "Missing timetable periods." }
+        val inRange = events.filter { LocalDate.parse(it.date) in start..end }.distinctBy { it.slug }
         val cancellations = resolveMobileCancellations(inRange)
         val lessons = inRange.filter { it.type == "school_hour" || mobileLessonChangeKind(it) != null }
         val days = generateSequence(start) { it.plusDays(1) }.takeWhile { !it.isAfter(end) }.map { date ->

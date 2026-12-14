@@ -114,13 +114,31 @@ internal fun AccountScreen(auth: AuthRepository, session: AuthRepository.Session
                 finally { busy = false }
             }
         }) { Text("Forget") } }, dismissButton = { TextButton(onClick = { forget = null }) { Text("Cancel") } })
-    LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(20.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
+    BriefNotice(profilesError?.takeIf { profiles.isNotEmpty() })
+    var expanded by rememberSaveable(session == null) { mutableStateOf(session == null) }
+    LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
         item { ScreenTitle("Account") }
+        if (accounts.isNotEmpty()) {
+            item { ExpandRow("Saved accounts", expanded, accounts.size.toString()) { expanded = !expanded } }
+            if (expanded) items(accounts, key = { "saved:${it.id}" }) { saved ->
+                OutlinedCard(Modifier.fillMaxWidth()) {
+                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(saved.displayName, style = MaterialTheme.typography.titleSmall)
+                            Text(saved.username, style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (session == null) TextButton(onClick = { signIn(saved) }, enabled = !busy && canSave) { Text("Sign in") }
+                        TextButton(onClick = { forget = saved }, enabled = !busy) { Text("Forget") }
+                    }
+                }
+            }
+            if (session != null && expanded) item { Text("Sign out to use another saved account.", style = MaterialTheme.typography.bodySmall) }
+        }
+
         if (session == null) {
             item {
                 Card {
                     Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                        Text("Welcome back", style = MaterialTheme.typography.titleLarge)
                         OutlinedTextField(username, { username = it }, label = { Text("Username") }, singleLine = true,
                             enabled = !busy, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next), modifier = Modifier.fillMaxWidth())
                         OutlinedTextField(password, { password = it }, label = { Text("Password") }, singleLine = true,
@@ -172,11 +190,15 @@ internal fun AccountScreen(auth: AuthRepository, session: AuthRepository.Session
             }
             item { Text("Students", style = MaterialTheme.typography.titleMedium) }
             if (profilesLoading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-            profilesError?.let { message -> item { ErrorNotice(message) } }
+            if (profiles.isEmpty()) profilesError?.let { message -> item { ErrorNotice(message) } }
             items(profiles, key = { it.uuid }) { profile ->
                 OutlinedCard(onClick = { onChooseProfile(profile) }, modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(profile.displayName ?: "Student", style = MaterialTheme.typography.titleMedium)
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(profile.displayName ?: "Student", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                            if (profile.uuid == selectedChildUuid) Icon(androidx.compose.ui.res.painterResource(R.drawable.ic_check),
+                                "Selected student", tint = MaterialTheme.colorScheme.primary)
+                        }
                         Text(listOfNotNull(profile.className, profile.schoolName).joinToString(" · "),
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -188,22 +210,6 @@ internal fun AccountScreen(auth: AuthRepository, session: AuthRepository.Session
                     scope.launch { try { auth.logout(); onSignedOut() } finally { busy = false } }
                 }) { Text(if (busy) "Signing out…" else "Sign out") }
             }
-        }
-        if (accounts.isNotEmpty()) {
-            item { Text("Saved accounts", style = MaterialTheme.typography.titleMedium) }
-            items(accounts, key = { "saved:${it.id}" }) { saved ->
-                OutlinedCard(Modifier.fillMaxWidth()) {
-                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(saved.displayName, style = MaterialTheme.typography.titleSmall)
-                            Text(saved.username, style = MaterialTheme.typography.bodySmall)
-                        }
-                        if (session == null) TextButton(onClick = { signIn(saved) }, enabled = !busy && canSave) { Text("Sign in") }
-                        TextButton(onClick = { forget = saved }, enabled = !busy) { Text("Forget") }
-                    }
-                }
-            }
-            if (session != null) item { Text("Sign out to use another saved account.", style = MaterialTheme.typography.bodySmall) }
         }
         error?.let { message -> item { ErrorNotice(message) } }
     }

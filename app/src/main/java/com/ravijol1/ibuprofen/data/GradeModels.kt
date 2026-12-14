@@ -6,7 +6,7 @@ import org.jsoup.Jsoup
 import java.time.LocalDate
 
 /** Optional fields are nullable on the wire; final grades may be objects or scalar values. */
-data class GradesResponse(val items: List<SubjectGrades>? = null)
+data class GradesResponse(val items: List<SubjectGrades>? = null, val error: JsonElement? = null)
 data class SubjectGrades(
     val id: Long,
     val name: String?,
@@ -38,7 +38,7 @@ fun JsonElement?.gradeValue(): String? = when {
     else -> null
 }
 
-data class NotificationsResponse(val items: List<GradeNotification>? = null)
+data class NotificationsResponse(val items: List<GradeNotification>? = null, val error: JsonElement? = null)
 data class GradeNotification(
     val id: Long,
     val type: String?,

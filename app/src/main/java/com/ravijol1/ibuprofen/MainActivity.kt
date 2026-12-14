@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import android.Manifest
 import android.content.pm.PackageManager
@@ -44,6 +45,7 @@ enum class AppTab { Login, Public, Child, Grades, Settings }
 class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        NetworkProvider.initializeCache(applicationContext)
         enableEdgeToEdge()
         val initialTab = AppTab.entries.firstOrNull { it.name == intent.getStringExtra("open_tab") }
         setContent {
@@ -78,6 +80,8 @@ fun TimetableScreen(modifier: Modifier = Modifier, initialTab: AppTab? = null, j
         navigationScope.launch { pager.animateScrollToPage(tabs.indexOf(destination)) }
     }
     var school by remember { mutableStateOf<SchoolMeta?>(null) }
+    var schoolSource by remember { mutableStateOf<String?>(null) }
+    var schoolDate by remember { mutableStateOf<java.time.LocalDate?>(null) }
     var schoolLoading by remember { mutableStateOf(false) }
     var schoolError by remember { mutableStateOf<String?>(null) }
     var schoolRevision by remember { mutableIntStateOf(0) }
@@ -90,11 +94,27 @@ fun TimetableScreen(modifier: Modifier = Modifier, initialTab: AppTab? = null, j
     var remindersError by remember { mutableStateOf<String?>(null) }
     var exactAlarmsAllowed by remember { mutableStateOf(ReminderWorker.canScheduleExactAlarms(context)) }
     var notificationsAllowed by remember { mutableStateOf(NotificationHelper.canShowLessonNotifications(context)) }
+    val offline = rememberOffline()
+    var foregroundRevision by remember { mutableIntStateOf(0) }
+    var wasOffline by remember { mutableStateOf(offline) }
+    LaunchedEffect(offline) {
+        if (wasOffline && !offline) foregroundRevision++
+        wasOffline = offline
+    }
     val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner, offline) {
+        if (!offline) lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                kotlinx.coroutines.delay(5 * 60_000L)
+                foregroundRevision++
+            }
+        }
+    }
     val currentReminders by rememberUpdatedState(reminders)
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                foregroundRevision++
                 exactAlarmsAllowed = ReminderWorker.canScheduleExactAlarms(context)
                 notificationsAllowed = NotificationHelper.canShowLessonNotifications(context)
                 if (currentReminders) ReminderWorker.enable(context.applicationContext)
@@ -120,6 +140,7 @@ fun TimetableScreen(modifier: Modifier = Modifier, initialTab: AppTab? = null, j
     fun persistChild(profile: ChildProfile) {
         val changed = settings.selectedChildUuid != profile.uuid
         selectedUuid = profile.uuid
+        settings.rememberChild(session?.userId, profile.uuid)
         settings.selectedChildUuid = profile.uuid
         settings.selectedChildStudentId = profile.studentId
         settings.selectedChildClassId = profile.classId
@@ -130,8 +151,10 @@ fun TimetableScreen(modifier: Modifier = Modifier, initialTab: AppTab? = null, j
         }
     }
     fun sessionExpired() {
-        tokens.clear()
-        disableReminders()
+        // Expiry/logout is committed by AuthRepository. A delayed callback must not clear a newer login.
+        if (auth.currentSession() != null) return
+        // Pause delivery without changing the user's reminder preference.
+        ReminderWorker.disable(context.applicationContext)
         settings.clearChild()
         profiles = emptyList()
         selectedUuid = null
@@ -153,28 +176,54 @@ fun TimetableScreen(modifier: Modifier = Modifier, initialTab: AppTab? = null, j
         if (granted) enableReminders() else remindersError = "Allow notifications in Android settings to receive lesson reminders."
     }
 
-    LaunchedEffect(schoolRevision, proxyEnabled, proxyUrl) {
-        NetworkProvider.repository.setProxy(if (proxyEnabled) NetworkProvider.getProxyApi(proxyUrl) else null)
-        NetworkProvider.repository.clearAllCaches()
-        schoolLoading = true
+    var handledSchool by remember { mutableIntStateOf(0) }
+    LaunchedEffect(schoolRevision, proxyEnabled, proxyUrl, foregroundRevision) {
+        NetworkProvider.repository.setProxy(if (proxyEnabled) NetworkProvider.getProxyApi(proxyUrl) else null, proxyUrl)
+        val source = "$proxyEnabled:$proxyUrl"
+        val today = java.time.LocalDate.now(SCHOOL_ZONE)
+        if (school == null || schoolSource != source || schoolDate != today) {
+            schoolDate = today
+            school = NetworkProvider.repository.cachedSchoolMeta(TimetableRepository.DEFAULT_SCHOOL_KEY)
+        }
+        schoolSource = source
+        schoolLoading = school == null
         schoolError = null
-        try { school = NetworkProvider.repository.loadSchoolMeta(TimetableRepository.DEFAULT_SCHOOL_KEY, useProxy = proxyEnabled)
+        val manual = schoolRevision != handledSchool
+        handledSchool = schoolRevision
+        if (!manual && school != null && CachePolicy.fresh(NetworkProvider.repository.savedAt(
+                TimetableRepository.DEFAULT_SCHOOL_KEY, "meta"), CachePolicy.DIRECTORY)) return@LaunchedEffect
+        try {
+            school = NetworkProvider.repository.loadSchoolMeta(TimetableRepository.DEFAULT_SCHOOL_KEY, useProxy = proxyEnabled)
         } catch (e: CancellationException) { throw e
         } catch (e: Exception) { schoolError = e.message
         } finally { schoolLoading = false }
     }
-    LaunchedEffect(proxyEnabled, proxyUrl) {
-        NetworkProvider.repository.setProxy(if (proxyEnabled) NetworkProvider.getProxyApi(proxyUrl) else null)
-    }
-    LaunchedEffect(session?.userId, profilesRevision) {
-        profiles = emptyList()
+    var handledProfiles by remember { mutableIntStateOf(0) }
+    LaunchedEffect(session?.userId, profilesRevision, foregroundRevision) {
         profilesError = null
-        if (session == null) { if (reminders) disableReminders(); return@LaunchedEffect }
-        profilesLoading = true
+        if (session == null) {
+            profiles = emptyList()
+            ReminderWorker.disable(context.applicationContext)
+            profilesLoading = false
+            return@LaunchedEffect
+        }
+        if (profiles.isEmpty()) {
+            profiles = auth.cachedChildrenProfiles().orEmpty()
+            val saved = profiles.firstOrNull { it.uuid == selectedUuid } ?: profiles.firstOrNull()
+            if (saved != null) persistChild(saved)
+        }
+        profilesLoading = profiles.isEmpty()
+        val manual = profilesRevision != handledProfiles
+        handledProfiles = profilesRevision
+        if (!manual && profiles.isNotEmpty() && CachePolicy.fresh(auth.savedAt("profiles"), CachePolicy.PERSONAL)) return@LaunchedEffect
         try {
             profiles = auth.getChildrenProfiles()
             val chosen = profiles.firstOrNull { it.uuid == selectedUuid } ?: profiles.firstOrNull()
-            if (chosen != null) persistChild(chosen) else { selectedUuid = null; settings.clearChild(); disableReminders() }
+            if (chosen != null) persistChild(chosen) else {
+                selectedUuid = null
+                settings.clearChild()
+                ReminderWorker.disable(context.applicationContext)
+            }
             session = auth.currentSession()
         } catch (e: CancellationException) { throw e
         } catch (e: SessionExpiredException) { sessionExpired(); profilesError = e.message
@@ -191,7 +240,8 @@ fun TimetableScreen(modifier: Modifier = Modifier, initialTab: AppTab? = null, j
 
     val profileUi = ProfileUi(session != null, profiles, child, profilesLoading, profilesError,
         onSelect = { persistChild(it) }, onRetry = { profilesRevision++ }, onSignIn = { navigate(AppTab.Login) })
-    Scaffold(modifier.fillMaxSize(), bottomBar = {
+    val notices = remember { SnackbarHostState() }
+    Scaffold(modifier.fillMaxSize(), snackbarHost = { SnackbarHost(notices) }, bottomBar = {
         val indicatorColor = MaterialTheme.colorScheme.secondaryContainer
         val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
         Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
@@ -223,21 +273,26 @@ fun TimetableScreen(modifier: Modifier = Modifier, initialTab: AppTab? = null, j
         Column(Modifier.fillMaxSize().padding(padding)) {
             AppUpdateNotice(updates) { url -> context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
             HorizontalPager(state = pager, modifier = Modifier.fillMaxWidth().weight(1f), key = { tabs[it].name }) { page ->
-            Box(Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 12.dp)) {
+            Box(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                CompositionLocalProvider(LocalOffline provides offline, LocalNotices provides notices.takeIf { pager.settledPage == page }) {
                 viewState.SaveableStateProvider(tabs[page].name) {
                     when (tabs[page]) {
-                    AppTab.Public -> PublicTimetableScreen(school, schoolLoading, schoolError, { schoolRevision++ }, settings)
+                    AppTab.Public -> key(proxyEnabled, proxyUrl) {
+                        PublicTimetableScreen(school, schoolLoading, schoolError, { schoolRevision++ }, settings,
+                            foregroundRevision = foregroundRevision)
+                    }
                     AppTab.Login -> AccountScreen(auth, session, profiles, profilesLoading, profilesError,
                         active = pager.settledPage == page && !pager.isScrollInProgress,
-                        onSessionUpdated = { session = it },
+                        onSessionUpdated = { session = it; profilesRevision++ },
                         onSignedIn = {
-                            disableReminders(); settings.clearChild(); selectedUuid = null
+                            ReminderWorker.disable(context.applicationContext)
+                            settings.clearChild(); selectedUuid = settings.preferredChild(it.userId)
                             profiles = emptyList(); session = it; profilesRevision++
                         }, onSignedOut = { sessionExpired() },
                         onChooseProfile = { persistChild(it); navigate(AppTab.Child) }, selectedChildUuid = child?.uuid)
-                    AppTab.Child -> PersonalTimetableScreen(auth, profileUi, jumpToChildDate, settings, onSessionExpired = { sessionExpired() })
-                    AppTab.Grades -> GradesScreen(auth, profileUi, onSessionExpired = { sessionExpired() })
-                    AppTab.Settings -> SettingsScreen(reminders, remindersError, child, proxyEnabled, proxyUrl,
+                    AppTab.Child -> PersonalTimetableScreen(auth, profileUi, jumpToChildDate, settings, onSessionExpired = { sessionExpired() }, foregroundRevision = foregroundRevision)
+                    AppTab.Grades -> GradesScreen(auth, profileUi, onSessionExpired = { sessionExpired() }, foregroundRevision = foregroundRevision)
+                    AppTab.Settings -> SettingsScreen(tokens, reminders, remindersError, child, proxyEnabled, proxyUrl,
                         themeMode = themeMode, onThemeChange = onThemeChange, updates = updates,
                         exactAlarmsAllowed = exactAlarmsAllowed, notificationsAllowed = notificationsAllowed,
                         onAllowPreciseReminders = { requestPreciseReminders() },
@@ -253,6 +308,7 @@ fun TimetableScreen(modifier: Modifier = Modifier, initialTab: AppTab? = null, j
                             proxyEnabled = enabled; proxyUrl = url
                             settings.proxyEnabled = enabled; settings.proxyUrl = url
                         })
+                }
                 }
                 }
             }

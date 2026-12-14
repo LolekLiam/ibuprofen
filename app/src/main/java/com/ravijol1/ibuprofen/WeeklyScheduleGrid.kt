@@ -245,7 +245,7 @@ private fun WeeklyActivityDetails(activities: List<WeeklyActivity>, showClasses:
 }
 
 @Composable
-private fun rememberSchoolClock(): ZonedDateTime {
+internal fun rememberSchoolClock(): ZonedDateTime {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     return produceState(ZonedDateTime.now(SCHOOL_ZONE), lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
