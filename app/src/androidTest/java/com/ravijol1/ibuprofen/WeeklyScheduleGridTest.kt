@@ -95,8 +95,9 @@ class WeeklyScheduleGridTest {
     }
 
     @Test fun dailyLessonOpensAssessmentAndHomeworkDetails() {
-        compose.setContent { IbuprofenTheme { LessonPeriodCard(cellWithWork()) } }
-        compose.onNodeWithText("Assessment · Homework ⓘ").assertExists()
+        compose.setContent { IbuprofenTheme { LessonPeriodCard(cellWithWork(), monday, monday.atTime(8, 15).atZone(SCHOOL_ZONE)) } }
+        compose.onNodeWithText("Assessment").assertExists()
+        compose.onNodeWithText("Homework").assertExists()
         compose.onNodeWithText("Synthetic subject").performClick()
         compose.onNodeWithText("Written assessment").assertExists()
         compose.onNodeWithText("Practice exercises").assertExists()
@@ -125,4 +126,19 @@ class WeeklyScheduleGridTest {
         compose.runOnIdle { assertEquals(setOf("b"), saved?.entryChoices?.get(entry.key)) }
     }
 
+
+    @Test fun resettingAWeekKeepsOtherWeeksAndHiddenSubjects() {
+        val next = "entry:test@2026-11-30"
+        val hidden = mapOf("science" to ScheduleGroupChoice(hidden = true))
+        val preferences = PersonalGroups(choices = hidden, entryChoices = mapOf(
+            "entry:test@2026-11-23" to setOf("a"), next to setOf("b")))
+        var saved: PersonalGroups? = null
+        compose.setContent { IbuprofenTheme { PersonalGroupsSheet(preferences, monday, emptyList(), { saved = it }, {}) } }
+        compose.onNodeWithText("Reset week").performClick()
+        compose.onNodeWithText("Save").performClick()
+        compose.runOnIdle {
+            assertEquals(mapOf(next to setOf("b")), saved?.entryChoices)
+            assertEquals(hidden, saved?.choices)
+        }
+    }
 }

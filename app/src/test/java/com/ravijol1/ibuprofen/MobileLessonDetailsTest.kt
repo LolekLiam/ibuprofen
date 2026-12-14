@@ -65,6 +65,35 @@ class MobileLessonDetailsTest {
         val unmatched = map(marker())
         assertTrue(unmatched.events.single().isCancelled)
     }
+    @Test fun groupLabelDisambiguatesCancellationWithTheSameTeacherRoomAndSubject() {
+        val first = lesson.copy(slug = "group-1", groupLabel = "Skupina 1")
+        val second = lesson.copy(slug = "group-2", groupLabel = "Skupina 2")
+        val result = map(first, second, marker().copy(groupLabel = "Skupina 1"))
+        assertTrue(lessons(result).single { it.groupLabel == "Skupina 1" }.isCancelled)
+        assertFalse(lessons(result).single { it.groupLabel == "Skupina 2" }.isCancelled)
+        assertTrue(result.events.isEmpty())
+        val entry = discoverTimetableEntries(result).single()
+        val preferences = PersonalGroups(entryChoices = mapOf(entry.key to setOf(lessons(result).first().entryOptionKey())))
+        val reminder = lessonReminderPlan(result.week, date.atStartOfDay(SCHOOL_ZONE).toInstant()).single()
+        assertNull(visibleGroupReminder(reminder, preferences))
+    }
+
+    @Test fun cancellationCanUseAGroupLabelEmbeddedInTheTitle() {
+        val first = lesson.copy(slug = "group-1", groupLabel = "Skupina 1")
+        val second = lesson.copy(slug = "group-2", groupLabel = "Skupina 2")
+        val result = map(first, second, marker().copy(title = "MAT (skupina 1)", shortTitle = null))
+        assertTrue(lessons(result).first().isCancelled)
+        assertFalse(lessons(result).last().isCancelled)
+        assertTrue(result.events.isEmpty())
+    }
+
+    @Test fun cancellationNamingADifferentGroupDoesNotCancelEitherKnownGroup() {
+        val result = map(lesson.copy(slug = "group-1", groupLabel = "Skupina 1"),
+            lesson.copy(slug = "group-2", groupLabel = "Skupina 2"), marker().copy(groupLabel = "Skupina 3"))
+        assertFalse(lessons(result).any { it.isCancelled })
+        assertEquals(1, result.events.size)
+    }
+
     @Test fun cancellationOnAnotherDayOrSubjectDoesNotCancelAnActiveLesson() {
         val result = map(lesson, marker().copy(date = date.plusDays(1).toString()), marker().copy(title = "Other", shortTitle = "OTHER"))
         assertFalse(lessons(result).single().isCancelled)

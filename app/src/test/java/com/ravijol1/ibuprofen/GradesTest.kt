@@ -15,6 +15,7 @@ class GradesTest {
     private val gson = Gson()
     private fun fixture(name: String) = javaClass.getResource("/mobile/$name")!!.readText()
     private class Store : AuthSessionStore {
+        override var sessionGeneration: String? = java.util.UUID.randomUUID().toString()
         override var accessToken: String? = "synthetic-access"
         override var accessExpiration: String? = "2099-01-01T00:00:00Z"
         override var refreshToken: String? = "synthetic-refresh"
@@ -25,7 +26,7 @@ class GradesTest {
         private val grades = mutableMapOf<String, String>()
         override fun readGrades(key: String) = grades[key]
         override fun writeGrades(key: String, value: String) { grades[key] = value }
-        override fun clear() { accessToken = null; refreshToken = null; grades.clear() }
+        override fun clear() { sessionGeneration = java.util.UUID.randomUUID().toString(); accessToken = null; refreshToken = null; grades.clear() }
     }
     private fun repository(seen: MutableList<Request>, store: Store = Store(), reply: (Request) -> Pair<Int, String>): AuthRepository {
         val client = OkHttpClient.Builder().addInterceptor(MobileApiInterceptor()).addInterceptor { chain ->
@@ -61,6 +62,52 @@ class GradesTest {
         assertEquals(gson.toJsonTree(result), gson.toJsonTree(offline.cachedGrades("child-a", true, "2026/27")))
         store.clear()
         assertNull(offline.cachedGrades("child-a", true, "2026/27"))
+    }
+
+    @Test fun malformedPlusResponsesPreserveTheLastGoodCache() = runBlocking {
+        for (invalid in listOf("{}", """{"items":null}""", """{"error":{"code":500}}""", """{"items":[],"error":{"code":500}}""")) {
+            val store = Store()
+            val original = repository(mutableListOf(), store) { 200 to fixture("grades-plus.json") }.getMobileGrades("child-a", true, "2026/27")
+            val broken = repository(mutableListOf(), store) { 200 to invalid }
+            try { broken.getMobileGrades("child-a", true, "2026/27"); fail("Expected protocol error") }
+            catch (_: MobileProtocolException) { }
+            assertEquals(gson.toJsonTree(original), gson.toJsonTree(broken.cachedGrades("child-a", true, "2026/27")))
+        }
+    }
+
+    @Test fun malformedFirstNotificationPagePreservesTheLastGoodCache() = runBlocking {
+        val store = Store()
+        val original = repository(mutableListOf(), store, ::freeReply).getMobileGrades("child-a", false, "2026/27")
+        for (invalid in listOf("{}", """{"items":null}""", """{"error":{"code":500}}""")) {
+            val broken = repository(mutableListOf(), store) { 200 to invalid }
+            try { broken.getMobileGrades("child-a", false, "2026/27"); fail("Expected protocol error") }
+            catch (_: MobileProtocolException) { }
+            assertEquals(gson.toJsonTree(original), gson.toJsonTree(broken.cachedGrades("child-a", false, "2026/27")))
+        }
+    }
+
+    @Test fun malformedLaterNotificationPageReturnsPartialHistoryWithoutOverwritingCache() = runBlocking {
+        val store = Store()
+        val original = repository(mutableListOf(), store, ::freeReply).getMobileGrades("child-a", false, "2026/27")
+        val broken = repository(mutableListOf(), store) { request ->
+            if (request.url.encodedPath == "/m/me/notifications") freeReply(request) else 200 to "{}"
+        }
+        val partial = broken.getMobileGrades("child-a", false, "2026/27")
+        assertFalse(partial.historyComplete)
+        assertTrue(partial.subjects.isNotEmpty())
+        assertEquals(gson.toJsonTree(original), gson.toJsonTree(broken.cachedGrades("child-a", false, "2026/27")))
+    }
+
+    @Test fun explicitEmptyCollectionsRemainValidAndCanUpdateTheCache() = runBlocking {
+        for (plus in listOf(true, false)) {
+            val store = Store()
+            repository(mutableListOf(), store) { request -> if (plus) 200 to fixture("grades-plus.json") else freeReply(request) }
+                .getMobileGrades("child-a", plus, "2026/27")
+            val empty = repository(mutableListOf(), store) { 200 to """{"items":[],"error":null}""" }
+            val result = empty.getMobileGrades("child-a", plus, "2026/27")
+            assertTrue(result.subjects.isEmpty()); assertTrue(result.historyComplete)
+            assertTrue(empty.cachedGrades("child-a", plus, "2026/27")!!.subjects.isEmpty())
+        }
     }
 
     @Test fun plusUsesFullGradebookWithCorrectQueryAndProfileHeaders() = runBlocking {

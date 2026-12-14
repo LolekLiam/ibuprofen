@@ -30,7 +30,7 @@ class MobileTimetableTest {
     }
 
     @Test fun noEventsStillShowsEveryDayInTheRequestedWeek() {
-        val mapped = MobileTimetableMapper.map(MobileTimetableResponse(), student, monday, monday.plusDays(4))
+        val mapped = MobileTimetableMapper.map(MobileTimetableResponse(emptyList(), emptyList()), student, monday, monday.plusDays(4))
         assertEquals(5, mapped.week.days.size)
         assertTrue(mapped.week.days.all { it.lessonsByPeriod.isEmpty() })
     }

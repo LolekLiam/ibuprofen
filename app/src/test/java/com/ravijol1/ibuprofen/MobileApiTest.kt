@@ -19,6 +19,7 @@ class MobileApiTest {
     private val gson = Gson()
     private fun fixture(name: String) = javaClass.getResource("/mobile/$name")!!.readText()
     private class MemoryStore : AuthSessionStore {
+        override var sessionGeneration: String? = java.util.UUID.randomUUID().toString()
         override var accessToken: String? = null
         override var accessExpiration: String? = null
         override var refreshToken: String? = null
@@ -27,7 +28,7 @@ class MobileApiTest {
         override var userId: String? = null
         override var schoolId: Int? = null
         override val deviceId = "test-device"
-        override fun clear() { accessToken = null; accessExpiration = null; refreshToken = null; userName = null; userEmail = null; userId = null; schoolId = null }
+        override fun clear() { sessionGeneration = java.util.UUID.randomUUID().toString(); accessToken = null; accessExpiration = null; refreshToken = null; userName = null; userEmail = null; userId = null; schoolId = null }
     }
     private fun api(requests: ConcurrentLinkedQueue<Request>, errorBody: String? = null, status: (Request) -> Int = { 200 }): AuthApi {
         val client = OkHttpClient.Builder().addInterceptor(MobileApiInterceptor()).addInterceptor { chain ->
