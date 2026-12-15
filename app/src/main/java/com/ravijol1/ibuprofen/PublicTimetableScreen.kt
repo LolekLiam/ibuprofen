@@ -4,15 +4,12 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.ui.unit.dp
 import com.ravijol1.ibuprofen.data.*
@@ -59,6 +56,7 @@ internal fun PublicTimetableScreen(
     val offline = LocalOffline.current
     var saved by remember(mode, classId, teacher, room, weekId) { mutableLongStateOf(0L) }
     var handled by remember { mutableIntStateOf(0) }
+    var refreshing by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var failure by remember { mutableStateOf<String?>(null) }
@@ -88,14 +86,7 @@ internal fun PublicTimetableScreen(
 
     fun showWeek(week: TimetableWeek?) {
         displayedWeek = week
-        week?.let {
-            if (selectedDay == null || it.days.none { day -> day.date.toString() == selectedDay }) {
-                val today = LocalDate.now(SCHOOL_ZONE)
-                selectedDay = (it.days.firstOrNull { day -> day.date == today && day.date.dayOfWeek !in setOf(DayOfWeek.SATURDAY, DayOfWeek.SUNDAY) }
-                    ?: it.days.firstOrNull { day -> day.date.dayOfWeek !in setOf(DayOfWeek.SATURDAY, DayOfWeek.SUNDAY) }
-                    ?: it.days.firstOrNull())?.date?.toString()
-            }
-        }
+        if (week != null) selectedDay = selectedSchoolDay(week.days, selectedDay, today)
     }
     // Obsolete selections are cancelled; refreshing the same selection keeps its content visible.
     LaunchedEffect(meta?.schoolKey, mode, classId, teacher, room, weekId, refreshVersion, foregroundRevision) {
@@ -127,6 +118,7 @@ internal fun PublicTimetableScreen(
             if (displayedWeek != null && CachePolicy.fresh(saved, CachePolicy.PUBLIC)) return@LaunchedEffect
         }
         loading = true
+        refreshing = manual && displayedWeek != null
         try {
             when (mode) {
                 ScheduleView.Class -> showWeek(repository.loadTimetableWeek(school.schoolKey, classId!!, requestedWeek, refresh = true))
@@ -156,6 +148,7 @@ internal fun PublicTimetableScreen(
             failure = e.message ?: "Could not load the timetable."
         } finally {
             loading = false
+            refreshing = false
         }
     }
 
@@ -166,9 +159,7 @@ internal fun PublicTimetableScreen(
     val nextWeek = weeks.firstOrNull { it > shownId }
     val week = displayedWeek
     val shortDate = DateTimeFormatter.ofPattern("d MMM")
-    val dayFormat = DateTimeFormatter.ofPattern("EEE")
     val message = failure ?: schoolError
-    val shownDays = week?.days.orEmpty().filter { it.date.toString() == selectedDay }
     val weekdays = week?.days.orEmpty().filter { it.date.dayOfWeek !in setOf(DayOfWeek.SATURDAY, DayOfWeek.SUNDAY) }
 
     BoxWithConstraints(modifier.fillMaxSize()) {
@@ -176,7 +167,7 @@ internal fun PublicTimetableScreen(
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Column(Modifier.fillMaxWidth().heightIn(max = headerLimit).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        ScreenTitle("Timetable", meta?.schoolName ?: "eAsistent", { refresh() }, loading || schoolLoading) {
+        ScreenTitle("Timetable", meta?.schoolName ?: "eAsistent", { refresh() }, loading || schoolLoading, refreshing) {
             if (week != null) SyncIcon(saved, offline, message != null)
         }
         OutlinedCard(onClick = { pickerMode = mode; query = ""; showPicker = true }, modifier = Modifier.fillMaxWidth(), enabled = meta != null) {
@@ -190,7 +181,7 @@ internal fun PublicTimetableScreen(
             week?.weekStart, week?.let { "${it.weekStart.format(shortDate)} – ${it.weekEnd.format(shortDate)}" }
                 ?: if (weekId == 0) "Current week" else "Week $weekId",
             previousWeek, nextWeek, { weekId = it },
-            if (shownId != currentWeek || (!weekView && weekdays.any { it.date == today } && selectedDay != today.toString())) ({
+            if (shownId != currentWeek || (weekdays.any { it.date == today } && (weekView || selectedDay != today.toString()))) ({
                 weekId = currentWeek; selectedDay = today.toString(); chooseView(false)
             }) else null)
         if ((loading || schoolLoading) && week == null) {
@@ -207,30 +198,22 @@ internal fun PublicTimetableScreen(
         }
         }
         if (week != null) {
-            LazyRow(Modifier.fillMaxWidth().nestedScroll(DayStripScrollConnection), horizontalArrangement = DayStripArrangement) {
-                item { FilterChip(weekView, { chooseView(true) }, label = { Text("Week") }) }
-                items(weekdays, key = { it.date.toString() }) { day ->
-                    FilterChip(!weekView && day.date.toString() == selectedDay,
-                        { selectedDay = day.date.toString(); chooseView(false) }, label = { Text(day.date.format(dayFormat)) })
-                }
+            if (!weekView) DayStrip(weekdays, selectedDay) { date ->
+                if (date != null) selectedDay = date.toString()
+                chooseView(date == null)
             }
             if (weekView) key(meta?.schoolKey, mode, entity, week.weekStart) {
                 val content = remember(week) { PersonalSchedule(week, emptyList()) }
-                WeeklyScheduleGrid(content, Modifier.weight(1f), showClasses = mode != ScheduleView.Class) { date ->
+                WeeklyScheduleGrid(content, Modifier.weight(1f), showClasses = mode != ScheduleView.Class, currentTime = now, settings = settings) { date ->
                     selectedDay = date.toString(); chooseView(false)
                 }
-            } else LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp),
-                contentPadding = PaddingValues(bottom = 20.dp)) {
-                shownDays.forEach { day ->
-                    item { Text(day.date.format(DateTimeFormatter.ofPattern("EEEE, d MMMM")), style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                    val cells = day.lessonsByPeriod.filterIsInstance<PeriodCell.WithLessons>()
-                    if (cells.isEmpty()) item { ScheduleEmptyState("No lessons scheduled", "Try another day or week.") }
-                    items(cells) { cell -> LessonPeriodCard(cell, day.date, now, showClasses = mode != ScheduleView.Class) }
-                }
+            } else key(meta?.schoolKey, mode, entity, selectedDay) {
+                val day = week.days.firstOrNull { it.date.toString() == selectedDay }
+                if (day != null) DayAgenda(day, now, Modifier.weight(1f), showClasses = mode != ScheduleView.Class)
+                else EmptyNotice("No lessons scheduled", "Try another day or week.")
             }
         } else if (!loading && !schoolLoading && message == null) {
-            ScheduleEmptyState("Choose a ${mode.label.lowercase()}", when (mode) {
+            EmptyNotice("Choose a ${mode.label.lowercase()}", when (mode) {
                 ScheduleView.Class -> "View the lessons for your class."
                 ScheduleView.Teacher -> "See which classes a teacher has and where."
                 ScheduleView.Room -> "See which classes are using a room."
@@ -244,12 +227,14 @@ internal fun PublicTimetableScreen(
         var scanning by remember { mutableStateOf(false) }
         var scanError by remember { mutableStateOf(false) }
         var scanProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
-        LaunchedEffect(pickerMode != ScheduleView.Class, meta, shownId, foregroundRevision) {
+        var retry by remember { mutableIntStateOf(0) }
+        LaunchedEffect(pickerMode != ScheduleView.Class, meta, shownId, foregroundRevision, retry) {
+            scanError = false
+            scanProgress = null
             val school = meta ?: return@LaunchedEffect
             if (pickerMode == ScheduleView.Class) return@LaunchedEffect
             if (directory != null && CachePolicy.fresh(repository.savedAt(school.schoolKey, "directory"), CachePolicy.DIRECTORY)) return@LaunchedEffect
             scanning = true
-            scanError = false
             try {
                 directory = repository.publicDirectory(school, shownId) { done, total -> scanProgress = done to total }.first
             } catch (e: CancellationException) { throw e }
@@ -265,13 +250,22 @@ internal fun PublicTimetableScreen(
                 }
             }
             OutlinedTextField(query, onValueChange = { query = it }, label = { Text("Search ${pickerMode.plural}") },
+                trailingIcon = if (query.isNotEmpty()) ({ TextButton(onClick = { query = "" }) { Text("Clear") } }) else null,
                 singleLine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 16.dp))
             if (scanning && options.isEmpty()) {
                 LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 24.dp))
                 Text(scanProgress?.let { "Loading ${it.first}/${it.second} classes…" } ?: "Loading choices…", Modifier.padding(24.dp))
             }
-            val filtered = options.filter { it.contains(query.trim(), ignoreCase = true) }
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 400.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
+            val picked = when (pickerMode) {
+                ScheduleView.Class -> meta?.classes?.firstOrNull { it.id == classId }?.label
+                ScheduleView.Teacher -> teacher
+                ScheduleView.Room -> room
+            }
+            val filtered = options.distinct().filter { it.contains(query.trim(), ignoreCase = true) }
+                .sortedByDescending { it == picked }
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 400.dp),
+                state = key(pickerMode, query) { androidx.compose.foundation.lazy.rememberLazyListState() },
+                contentPadding = PaddingValues(bottom = 24.dp)) {
                 items(filtered, key = { it }) { option ->
                     TextButton(onClick = {
                         mode = pickerMode
@@ -285,23 +279,17 @@ internal fun PublicTimetableScreen(
                         }
                         showPicker = false
                     }, modifier = Modifier.fillMaxWidth()) {
-                        Text(option, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), color = MaterialTheme.colorScheme.onSurface)
+                        Text(option, Modifier.weight(1f).padding(horizontal = 16.dp, vertical = 8.dp), color = MaterialTheme.colorScheme.onSurface)
+                        if (option == picked) Icon(androidx.compose.ui.res.painterResource(R.drawable.ic_check), "Selected")
                     }
                 }
                 if (filtered.isEmpty() && !scanning) item {
-                    Text(if (scanError) "Could not load choices. Close this sheet and try again."
-                        else if (query.isNotBlank()) "No matches" else "No ${pickerMode.plural} found for this week.", Modifier.padding(24.dp))
+                    if (scanError && options.isEmpty()) {
+                        ErrorNotice("Could not load ${pickerMode.plural}.") { retry++ }
+                    } else Text(if (query.isNotBlank()) "No matches" else "No ${pickerMode.plural} found for this week.",
+                        Modifier.padding(24.dp))
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun ScheduleEmptyState(title: String, detail: String) {
-    Column(Modifier.fillMaxWidth().padding(vertical = 32.dp), horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(title, style = MaterialTheme.typography.titleMedium)
-        Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

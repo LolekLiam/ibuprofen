@@ -3,6 +3,7 @@ package com.ravijol1.ibuprofen
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
@@ -43,7 +44,7 @@ internal fun GradesScreen(auth: AuthRepository, profileUi: ProfileUi, onSessionE
         saved = auth.gradesSavedAt(child, hasPlus)
         if (!manual && data != null && CachePolicy.fresh(saved, CachePolicy.GRADES)) return@LaunchedEffect
         pages = 0
-        loading = data == null
+        loading = manual || data == null
         try {
             val fresh = auth.getMobileGrades(child.uuid, hasPlus, child.schoolYear) { pages = it }
             if (fresh.historyComplete || data == null) {
@@ -57,13 +58,27 @@ internal fun GradesScreen(auth: AuthRepository, profileUi: ProfileUi, onSessionE
         } finally { loading = false }
     }
     LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
-        item { ScreenTitle("Grades", onRefresh = { if (student == null) profileUi.onRetry() else revision++ }, loading = loading || profileUi.loading) {
-            if (data != null) SyncIcon(saved, offline, error != null)
-            if (data?.source == GradeSource.Notifications) ActionIcon(R.drawable.ic_info, "About notification grades") { showSourceInfo = true }
-        } }
+        stickyHeader {
+            Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
+                ScreenTitle("Grades", student?.displayName?.takeIf { profileUi.profiles.size > 1 }, onRefresh = { if (student == null) profileUi.onRetry() else revision++ }, loading = loading || profileUi.loading,
+                    refreshing = loading && data != null) {
+                    if (data != null) SyncIcon(saved, offline, error != null)
+                    if (data?.source == GradeSource.Notifications) ActionIcon(R.drawable.ic_info, "About notification grades") { showSourceInfo = true }
+                }
+                data?.let { grades ->
+                    if (grades.source == GradeSource.Plus) {
+                        val semesters = grades.subjects.flatMap { it.semesters.orEmpty() }.map { it.id }.distinct().sorted()
+                        if (semesters.size > 1) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(selected = semesterId == null, onClick = { semesterId = null }, label = { Text("All") })
+                            semesters.forEach { id -> FilterChip(selected = semesterId == id, onClick = { semesterId = id }, label = { Text("Semester $id") }) }
+                        }
+                    }
+                }
+            }
+        }
         if (student == null) item { StudentSelector(profileUi) }
         if (student != null) {
-            if (loading) item {
+            if (loading && data == null) item {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (pages > 0) Text("Refreshing grade history…", style = MaterialTheme.typography.bodySmall)
             }
@@ -84,13 +99,7 @@ internal fun GradesScreen(auth: AuthRepository, profileUi: ProfileUi, onSessionE
                     }
                     if (!grades.historyComplete) Text("Some history could not be loaded. Refresh to try again.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                    if (grades.source == GradeSource.Plus) {
-                        val semesters = grades.subjects.flatMap { it.semesters.orEmpty() }.map { it.id }.distinct().sorted()
-                        if (semesters.size > 1) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(selected = semesterId == null, onClick = { semesterId = null }, label = { Text("All") })
-                            semesters.forEach { id -> FilterChip(selected = semesterId == id, onClick = { semesterId = id }, label = { Text("Semester $id") }) }
-                        }
-                    }
+
                 }
                 if (grades.subjects.isEmpty()) item {
                     EmptyNotice(if (grades.source == GradeSource.Plus) "No subjects available" else "No grades recovered",

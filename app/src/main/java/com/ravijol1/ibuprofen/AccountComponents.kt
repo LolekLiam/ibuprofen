@@ -18,14 +18,18 @@ internal data class ProfileUi(val signedIn: Boolean, val profiles: List<ChildPro
     val onSignIn: () -> Unit)
 
 @Composable
-internal fun ScreenTitle(title: String, subtitle: String? = null, onRefresh: (() -> Unit)? = null, loading: Boolean = false, actions: (@Composable () -> Unit)? = null) {
+internal fun ScreenTitle(title: String, subtitle: String? = null, onRefresh: (() -> Unit)? = null, loading: Boolean = false, refreshing: Boolean = false, actions: (@Composable () -> Unit)? = null) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
             subtitle?.let { Text(it, Modifier.basicMarquee(), maxLines = 1, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         actions?.invoke()
-        if (onRefresh != null) ActionIcon(R.drawable.ic_refresh, "Refresh $title", !loading, onRefresh)
+        if (refreshing) {
+            Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+            }
+        } else if (onRefresh != null) ActionIcon(R.drawable.ic_refresh, "Refresh $title", !loading, onRefresh)
     }
 }
 

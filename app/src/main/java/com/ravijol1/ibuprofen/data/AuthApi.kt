@@ -34,6 +34,10 @@ interface AuthApi {
     suspend fun getOverview(@Header("Authorization") authHeader: String,
         @Header("X-Child-Id") childUuid: String): Response<MobileOverview>
 
+    @GET("m/absences")
+    suspend fun getAbsences(@Header("Authorization") authHeader: String,
+        @Header("X-Child-Id") childUuid: String): Response<AbsencesResponse>
+
     @GET("m/grades/concealed")
     suspend fun getConcealedGrades(@Header("Authorization") authHeader: String,
         @Header("X-Child-Id") childUuid: String): Response<ConcealedGrades>

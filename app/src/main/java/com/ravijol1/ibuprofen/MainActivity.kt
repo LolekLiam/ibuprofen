@@ -38,9 +38,14 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.ravijol1.ibuprofen.data.*
 import com.ravijol1.ibuprofen.ui.theme.IbuprofenTheme
+import com.ravijol1.ibuprofen.ui.theme.AppPalette
+import androidx.core.view.WindowCompat
 import kotlinx.coroutines.CancellationException
 
 enum class AppTab { Login, Public, Child, Grades, Settings }
+
+internal fun launchTab(requested: AppTab?, signedIn: Boolean): AppTab =
+    requested ?: if (signedIn) AppTab.Child else AppTab.Public
 
 class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -51,13 +56,21 @@ class MainActivity : FragmentActivity() {
         setContent {
             val appearanceSettings = remember { SettingsStore(applicationContext) }
             var themeMode by remember { mutableStateOf(appearanceSettings.themeMode) }
+            var palette by remember { mutableStateOf(AppPalette.fromName(appearanceSettings.paletteName)) }
             val darkTheme = when (themeMode) {
                 "Light" -> false
                 "Dark" -> true
                 else -> androidx.compose.foundation.isSystemInDarkTheme()
             }
-            IbuprofenTheme(darkTheme = darkTheme) {
-                TimetableScreen(initialTab = initialTab, jumpToChildDate = intent.getStringExtra("jump_to_child_date"),
+            LaunchedEffect(darkTheme) {
+                WindowCompat.getInsetsController(window, window.decorView).apply {
+                    isAppearanceLightStatusBars = !darkTheme
+                    isAppearanceLightNavigationBars = !darkTheme
+                }
+            }
+            IbuprofenTheme(darkTheme = darkTheme, palette = palette) {
+                TimetableScreen(settings = appearanceSettings, initialTab = initialTab, jumpToChildDate = intent.getStringExtra("jump_to_child_date"),
+                    palette = palette, onPaletteChange = { palette = it; appearanceSettings.paletteName = it.name },
                     themeMode = themeMode, onThemeChange = { themeMode = it; appearanceSettings.themeMode = it })
             }
         }
@@ -65,16 +78,16 @@ class MainActivity : FragmentActivity() {
 }
 
 @Composable
-fun TimetableScreen(modifier: Modifier = Modifier, initialTab: AppTab? = null, jumpToChildDate: String? = null,
+private fun TimetableScreen(settings: SettingsStore, palette: AppPalette, onPaletteChange: (AppPalette) -> Unit,
+    modifier: Modifier = Modifier, initialTab: AppTab? = null, jumpToChildDate: String? = null,
     themeMode: String = "System", onThemeChange: (String) -> Unit = {}) {
     val context = LocalContext.current
     val tokens = remember { TokenStore(context.applicationContext) }
-    val settings = remember { SettingsStore(context.applicationContext) }
     val updates = rememberUpdateUi(settings)
     val auth = remember { AuthRepository(NetworkProvider.authApi, tokens) }
     var session by remember { mutableStateOf(auth.currentSession()) }
     val tabs = listOf(AppTab.Public, AppTab.Child, AppTab.Grades, AppTab.Login, AppTab.Settings)
-    val pager = rememberPagerState(initialPage = tabs.indexOf(initialTab ?: AppTab.Public), pageCount = { tabs.size })
+    val pager = rememberPagerState(initialPage = tabs.indexOf(launchTab(initialTab, session != null)), pageCount = { tabs.size })
     val navigationScope = rememberCoroutineScope()
     fun navigate(destination: AppTab) {
         navigationScope.launch { pager.animateScrollToPage(tabs.indexOf(destination)) }
@@ -130,6 +143,7 @@ fun TimetableScreen(modifier: Modifier = Modifier, initialTab: AppTab? = null, j
     var proxyEnabled by remember { mutableStateOf(settings.proxyEnabled) }
     var proxyUrl by remember { mutableStateOf(settings.proxyUrl) }
     val child = profiles.firstOrNull { it.uuid == selectedUuid }
+    var showAbsences by rememberSaveable { mutableStateOf(false) }
     val viewState = rememberSaveableStateHolder()
 
     fun disableReminders() {
@@ -281,7 +295,11 @@ fun TimetableScreen(modifier: Modifier = Modifier, initialTab: AppTab? = null, j
                         PublicTimetableScreen(school, schoolLoading, schoolError, { schoolRevision++ }, settings,
                             foregroundRevision = foregroundRevision)
                     }
-                    AppTab.Login -> AccountScreen(auth, session, profiles, profilesLoading, profilesError,
+                    AppTab.Login -> if (showAbsences && session != null) {
+                        androidx.activity.compose.BackHandler(enabled = pager.settledPage == page) { showAbsences = false }
+                        AbsencesScreen(auth, profileUi, foregroundRevision, onBack = { showAbsences = false },
+                            onSessionExpired = { showAbsences = false; sessionExpired() })
+                    } else AccountScreen(auth, session, profiles, profilesLoading, profilesError,
                         active = pager.settledPage == page && !pager.isScrollInProgress,
                         onSessionUpdated = { session = it; profilesRevision++ },
                         onSignedIn = {
@@ -289,10 +307,12 @@ fun TimetableScreen(modifier: Modifier = Modifier, initialTab: AppTab? = null, j
                             settings.clearChild(); selectedUuid = settings.preferredChild(it.userId)
                             profiles = emptyList(); session = it; profilesRevision++
                         }, onSignedOut = { sessionExpired() },
-                        onChooseProfile = { persistChild(it); navigate(AppTab.Child) }, selectedChildUuid = child?.uuid)
+                        onChooseProfile = { persistChild(it); navigate(AppTab.Child) }, selectedChildUuid = child?.uuid,
+                        onOpenAbsences = { showAbsences = true })
                     AppTab.Child -> PersonalTimetableScreen(auth, profileUi, jumpToChildDate, settings, onSessionExpired = { sessionExpired() }, foregroundRevision = foregroundRevision)
                     AppTab.Grades -> GradesScreen(auth, profileUi, onSessionExpired = { sessionExpired() }, foregroundRevision = foregroundRevision)
                     AppTab.Settings -> SettingsScreen(tokens, reminders, remindersError, child, proxyEnabled, proxyUrl,
+                        palette = palette, onPaletteChange = onPaletteChange,
                         themeMode = themeMode, onThemeChange = onThemeChange, updates = updates,
                         exactAlarmsAllowed = exactAlarmsAllowed, notificationsAllowed = notificationsAllowed,
                         onAllowPreciseReminders = { requestPreciseReminders() },

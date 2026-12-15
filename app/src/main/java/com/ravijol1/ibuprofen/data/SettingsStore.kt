@@ -2,6 +2,9 @@ package com.ravijol1.ibuprofen.data
 
 import android.content.Context
 import androidx.core.content.edit
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 
 class SettingsStore(context: Context) { 
     private val prefs = SecurePreferences.open(context, PREF_NAME)
@@ -18,6 +21,21 @@ class SettingsStore(context: Context) {
     var dismissedUpdateTag: String?
         get() = prefs.getString("dismissed_update", null)
         set(value) { prefs.edit { putString("dismissed_update", value) } }
+
+    // Both timetable screens share this append-only order, even after changing weeks.
+    internal var weeklySubjects by mutableStateOf(
+        prefs.getString("weekly_subject_colors", null)?.let {
+            runCatching { com.google.gson.Gson().fromJson(it, Array<String>::class.java).toList() }.getOrNull()
+        }.orEmpty()
+    )
+        private set
+
+    internal fun rememberWeeklySubjects(keys: Set<String>) {
+        val updated = assignSubjectSlots(weeklySubjects, keys).keys.toList()
+        if (updated == weeklySubjects) return
+        weeklySubjects = updated
+        prefs.edit { putString("weekly_subject_colors", com.google.gson.Gson().toJson(updated)) }
+    }
 
     fun scheduleWeekView(studentUuid: String): Boolean = prefs.getBoolean("schedule_week_view:$studentUuid", false)
     fun setScheduleWeekView(studentUuid: String, enabled: Boolean) {
@@ -41,6 +59,10 @@ class SettingsStore(context: Context) {
     internal fun setPersonalGroups(studentUuid: String, schoolYear: String?, groups: PersonalGroups) {
         prefs.edit { putString(groupPreferencesKey(studentUuid, schoolYear), com.google.gson.Gson().toJson(groups)) }
     }
+
+    var paletteName: String?
+        get() = prefs.getString("theme_palette", null)
+        set(value) { prefs.edit { putString("theme_palette", value) } }
 
     var themeMode: String
         get() = prefs.getString("theme_mode", "System")?.takeIf { it in listOf("System", "Light", "Dark") } ?: "System"

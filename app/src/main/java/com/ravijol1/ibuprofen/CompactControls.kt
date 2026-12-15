@@ -1,6 +1,12 @@
 package com.ravijol1.ibuprofen
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import com.ravijol1.ibuprofen.data.TimetableDay
+import java.time.format.DateTimeFormatter
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -58,6 +64,34 @@ internal fun ExpandRow(title: String, expanded: Boolean, value: String = "", cli
             if (value.isNotEmpty()) Text(value, style = MaterialTheme.typography.bodySmall)
             Icon(painterResource(if (expanded) R.drawable.ic_expand_more else R.drawable.ic_next),
                 if (expanded) "Collapse" else "Expand")
+        }
+    }
+}
+
+internal fun selectedSchoolDay(days: List<TimetableDay>, previous: String?, today: LocalDate): String? {
+    val weekdays = days.map { it.date }.filter { it.dayOfWeek.value <= 5 }
+    val preferred = previous?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+    return (weekdays.firstOrNull { it.dayOfWeek == preferred?.dayOfWeek }
+        ?: today.takeIf { it in weekdays } ?: weekdays.firstOrNull() ?: days.firstOrNull()?.date)?.toString()
+}
+
+@Composable
+internal fun DayStrip(days: List<TimetableDay>, selected: String?, select: (LocalDate?) -> Unit) {
+    val state = rememberLazyListState()
+    val index = days.indexOfFirst { it.date.toString() == selected } + 1
+    LaunchedEffect(index, days.firstOrNull()?.date) {
+        val layout = state.layoutInfo
+        val visible = layout.visibleItemsInfo.any {
+            it.index == index && it.offset >= layout.viewportStartOffset && it.offset + it.size <= layout.viewportEndOffset
+        }
+        if (!visible) state.scrollToItem(index)
+    }
+    val format = DateTimeFormatter.ofPattern("EEE")
+    LazyRow(Modifier.fillMaxWidth().nestedScroll(DayStripScrollConnection), state = state, horizontalArrangement = DayStripArrangement) {
+        item { FilterChip(false, { select(null) }, label = { Text("Week") }) }
+        items(days, key = { it.date.toString() }) { day ->
+            FilterChip(selected == day.date.toString(), { select(day.date) },
+                label = { Text(day.date.format(format)) })
         }
     }
 }

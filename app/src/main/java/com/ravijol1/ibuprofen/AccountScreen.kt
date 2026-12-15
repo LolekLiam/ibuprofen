@@ -3,6 +3,10 @@ package com.ravijol1.ibuprofen
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
@@ -29,7 +33,7 @@ import kotlinx.coroutines.launch
 internal fun AccountScreen(auth: AuthRepository, session: AuthRepository.Session?, profiles: List<ChildProfile>,
     profilesLoading: Boolean, profilesError: String?, active: Boolean,
     onSessionUpdated: (AuthRepository.Session) -> Unit, onSignedIn: (AuthRepository.Session) -> Unit,
-    onSignedOut: () -> Unit, onChooseProfile: (ChildProfile) -> Unit, selectedChildUuid: String? = null) {
+    onSignedOut: () -> Unit, onChooseProfile: (ChildProfile) -> Unit, selectedChildUuid: String? = null, onOpenAbsences: () -> Unit) {
     var identity by remember(session) { mutableStateOf(session) }
     val identityChildUuid = selectedChildUuid ?: profiles.firstOrNull()?.uuid
     LaunchedEffect(session?.userId, identityChildUuid) {
@@ -67,8 +71,10 @@ internal fun AccountScreen(auth: AuthRepository, session: AuthRepository.Session
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer); operation?.cancel(); password = "" }
     }
+    val keyboard = LocalSoftwareKeyboardController.current
     fun signIn(saved: SavedAccount? = null) {
         if (busy || !active || (saved == null && (username.isBlank() || password.isEmpty()))) return
+        keyboard?.hide()
         busy = true; error = null
         operation = scope.launch {
             var accepted: AuthRepository.Session? = null
@@ -116,8 +122,11 @@ internal fun AccountScreen(auth: AuthRepository, session: AuthRepository.Session
         }) { Text("Forget") } }, dismissButton = { TextButton(onClick = { forget = null }) { Text("Cancel") } })
     BriefNotice(profilesError?.takeIf { profiles.isNotEmpty() })
     var expanded by rememberSaveable(session == null) { mutableStateOf(session == null) }
-    LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
+    val list = rememberLazyListState()
+    LaunchedEffect(error) { if (error != null) list.scrollToItem(0) }
+    LazyColumn(Modifier.fillMaxSize(), state = list, verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
         item { ScreenTitle("Account") }
+        error?.let { message -> item { ErrorNotice(message) } }
         if (accounts.isNotEmpty()) {
             item { ExpandRow("Saved accounts", expanded, accounts.size.toString()) { expanded = !expanded } }
             if (expanded) items(accounts, key = { "saved:${it.id}" }) { saved ->
@@ -139,18 +148,25 @@ internal fun AccountScreen(auth: AuthRepository, session: AuthRepository.Session
             item {
                 Card {
                     Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                        OutlinedTextField(username, { username = it }, label = { Text("Username") }, singleLine = true,
+                        OutlinedTextField(username, { username = it; error = null }, label = { Text("Username") }, singleLine = true,
                             enabled = !busy, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next), modifier = Modifier.fillMaxWidth())
-                        OutlinedTextField(password, { password = it }, label = { Text("Password") }, singleLine = true,
+                        OutlinedTextField(password, { password = it; error = null }, label = { Text("Password") }, singleLine = true,
                             enabled = !busy, modifier = Modifier.fillMaxWidth(),
                             visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Done),
                             keyboardActions = KeyboardActions(onDone = { signIn() }), trailingIcon = {
                                 TextButton(onClick = { showPassword = !showPassword }) { Text(if (showPassword) "Hide" else "Show") }
                             })
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = saveLogin, onCheckedChange = { saveLogin = it }, enabled = canSave && !busy)
-                            Text("Save login on this device", style = MaterialTheme.typography.bodySmall)
+                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(
+                            value = saveLogin, enabled = canSave && !busy, role = Role.Checkbox,
+                            onValueChange = { saveLogin = it }),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Checkbox(checked = saveLogin, onCheckedChange = null, enabled = canSave && !busy)
+                            Column {
+                                Text("Save login on this device", style = MaterialTheme.typography.bodyMedium)
+                                if (saveLogin) Text("Encrypted and protected by your device lock.",
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                         if (!canSave) Text("Quick login requires strong biometrics on Android 10, or a secure screen lock on newer Android versions.", style = MaterialTheme.typography.bodySmall)
                         Button(onClick = { signIn() }, enabled = !busy && username.isNotBlank() && password.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
@@ -160,8 +176,6 @@ internal fun AccountScreen(auth: AuthRepository, session: AuthRepository.Session
                     }
                 }
             }
-            item { Text("Save your login encrypted on this device and unlock it with device authentication.", style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant) }
         } else {
             item {
                 Card {
@@ -177,11 +191,26 @@ internal fun AccountScreen(auth: AuthRepository, session: AuthRepository.Session
                 }
             }
             item {
-                TextButton(onClick = { editLogin = !editLogin }, enabled = canSave && !busy) { Text(if (editLogin) "Cancel saving login" else "Save or update login") }
+                val student = profiles.firstOrNull { it.uuid == selectedChildUuid }
+                OutlinedCard(onClick = onOpenAbsences, modifier = Modifier.fillMaxWidth()) {
+                    Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Absences", style = MaterialTheme.typography.titleMedium)
+                            val detail = listOfNotNull(student?.displayName?.takeIf { profiles.size > 1 },
+                                student?.schoolYear).joinToString(" · ")
+                            if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Icon(androidx.compose.ui.res.painterResource(R.drawable.ic_next), null)
+                    }
+                }
+            }
+            item {
+                TextButton(onClick = { editLogin = !editLogin; password = ""; error = null }, enabled = canSave && !busy) { Text(if (editLogin) "Cancel saving login" else "Save or update login") }
                 if (editLogin) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Verify your current account password to save it securely.", style = MaterialTheme.typography.bodySmall)
-                    OutlinedTextField(username, { username = it }, label = { Text("Username") }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(password, { password = it }, label = { Text("Password") }, singleLine = true, enabled = !busy,
+                    OutlinedTextField(username, { username = it; error = null }, label = { Text("Username") }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(password, { password = it; error = null }, label = { Text("Password") }, singleLine = true, enabled = !busy,
                         visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Done),
                         keyboardActions = KeyboardActions(onDone = { signIn() }))
@@ -211,6 +240,5 @@ internal fun AccountScreen(auth: AuthRepository, session: AuthRepository.Session
                 }) { Text(if (busy) "Signing out…" else "Sign out") }
             }
         }
-        error?.let { message -> item { ErrorNotice(message) } }
     }
 }

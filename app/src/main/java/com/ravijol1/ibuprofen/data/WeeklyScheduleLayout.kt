@@ -1,5 +1,6 @@
 package com.ravijol1.ibuprofen.data
 
+import java.util.Locale
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalTime
@@ -27,7 +28,7 @@ internal fun weeklyScheduleLayout(schedule: PersonalSchedule, minimumMinutes: In
             val start = cell.timeRange.start.toSecondOfDay() / 60
             val end = cell.timeRange.endInclusive.toSecondOfDay() / 60
             entries += WeeklyActivity("lesson:${day.date}:$index:${cell.periodNumber}", day.date, PersonalScheduleEntry.Lesson(cell),
-                start, if (end > start) end else (start + 45).coerceAtMost(1440))
+                start.takeIf { end > start }, end.takeIf { end > start })
         }
     }
     schedule.events.distinctBy { it.date to it.slug }.forEach { event ->
@@ -64,4 +65,21 @@ internal fun weeklyNowIndicator(layout: WeeklyScheduleLayout, now: java.time.Zon
     val minute = local.hour * 60 + local.minute
     return if (layout.hasTimedActivities && layout.columns.any { it.date == local.toLocalDate() } &&
         minute in layout.startMinute..layout.endMinute) WeeklyNowIndicator(local.toLocalDate(), minute) else null
+}
+
+internal fun Lesson.weeklySubjectKey(): String? =
+    (subjectTitle?.takeIf(String::isNotBlank) ?: subjectCode?.takeIf(String::isNotBlank))
+        ?.trim()?.uppercase(Locale.ROOT)
+
+internal fun assignSubjectSlots(saved: List<String>, keys: Set<String>): Map<String, Int> =
+    (saved + keys.sorted()).distinct().withIndex().associate { it.value to it.index }
+
+// A shared time range is meaningful only when the columns agree on period boundaries.
+internal fun WeeklyScheduleLayout.periodLabels(): List<Pair<Int, Int>> {
+    val periods = columns.flatMap { it.blocks }.map { block ->
+        val activity = block.activities.singleOrNull() ?: return emptyList()
+        block.startMinute to requireNotNull(activity.endMinute)
+    }.distinct().sortedBy { it.first }
+    return if (periods.zipWithNext().any { (a, b) -> maxOf(a.second, a.first + 40) > b.first }) emptyList()
+        else periods
 }

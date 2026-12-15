@@ -1,16 +1,12 @@
 package com.ravijol1.ibuprofen
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.dp
 import com.ravijol1.ibuprofen.data.*
 import kotlinx.coroutines.CancellationException
@@ -59,11 +55,7 @@ internal fun PersonalTimetableScreen(auth: AuthRepository, profileUi: ProfileUi,
     }
     fun showSchedule(loaded: PersonalSchedule) {
         schedule = loaded
-        val days = loaded.week.days
-        if (selectedDay == null || days.none { it.date.toString() == selectedDay }) {
-            selectedDay = (days.firstOrNull { it.date == LocalDate.now(SCHOOL_ZONE) && it.date.dayOfWeek !in setOf(DayOfWeek.SATURDAY, DayOfWeek.SUNDAY) }
-                ?: days.firstOrNull { it.date.dayOfWeek !in setOf(DayOfWeek.SATURDAY, DayOfWeek.SUNDAY) } ?: days.firstOrNull())?.date?.toString()
-        }
+        selectedDay = selectedSchoolDay(loaded.week.days, selectedDay, LocalDate.now(SCHOOL_ZONE))
     }
     LaunchedEffect(child?.uuid, revision, jumpDate, foregroundRevision) {
         error = null
@@ -75,7 +67,7 @@ internal fun PersonalTimetableScreen(auth: AuthRepository, profileUi: ProfileUi,
             showWeeks(weeks)
             return@LaunchedEffect
         }
-        loadingWeeks = weeks.isEmpty()
+        loadingWeeks = manual || weeks.isEmpty()
         try {
             showWeeks(auth.getSchoolWeeks(student.uuid))
             if (weeks.isEmpty()) error = "No school weeks were returned for this student."
@@ -96,7 +88,7 @@ internal fun PersonalTimetableScreen(auth: AuthRepository, profileUi: ProfileUi,
         saved = auth.savedAt(key)
         error = null
         if (!manual && schedule != null && CachePolicy.fresh(saved, CachePolicy.PERSONAL)) return@LaunchedEffect
-        loadingEvents = schedule == null
+        loadingEvents = manual || schedule == null
         try {
             showSchedule(auth.getPersonalSchedule(student, from, to))
             saved = auth.savedAt(key)
@@ -131,7 +123,8 @@ internal fun PersonalTimetableScreen(auth: AuthRepository, profileUi: ProfileUi,
     val filtered = groups.entryChoices.orEmpty().keys.any { it.endsWith("@$weekKey") } ||
         groups.choices.any { (key, choice) -> choice.hidden || (choice.variant != null && ('@' !in key || key.endsWith("@$weekKey"))) }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        ScreenTitle("Schedule", onRefresh = { if (child == null) profileUi.onRetry() else revision++ }, loading = loading) {
+        ScreenTitle("Schedule", child?.displayName?.takeIf { profileUi.profiles.size > 1 }, onRefresh = { if (child == null) profileUi.onRetry() else revision++ }, loading = loading,
+            refreshing = (loadingEvents || loadingWeeks) && schedule != null) {
             if (schedule != null) SyncIcon(saved, offline, error != null)
             if (child != null) IconButton(onClick = { showGroups = true }, enabled = schedule != null) {
                 BadgedBox(badge = { if (filtered) Badge() }) {
@@ -144,54 +137,26 @@ internal fun PersonalTimetableScreen(auth: AuthRepository, profileUi: ProfileUi,
             WeekBar(weeks.associate { LocalDate.parse(it.from) to it.from }, start?.let(LocalDate::parse),
                 selectedWeek?.let { "${LocalDate.parse(it.from).format(shortDate)} – ${LocalDate.parse(it.to).format(shortDate)}" } ?: "School week",
                 weeks.getOrNull(index - 1)?.from, weeks.getOrNull(index + 1)?.from, { start = it },
-                if (current != null && (current.from != start || (!weekView && weekdays.any { it.date == today } && selectedDay != today.toString()))) ({
+                if (current != null && (current.from != start || (weekdays.any { it.date == today } && (weekView || selectedDay != today.toString())))) ({
                     start = current.from; selectedDay = today.toString(); chooseView(false)
                 }) else null)
             if (loading && schedule == null) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (schedule == null) error?.let { message -> ErrorNotice(message) { revision++ } }
             if (personal != null) {
-                LazyRow(Modifier.fillMaxWidth().nestedScroll(DayStripScrollConnection), horizontalArrangement = DayStripArrangement) {
-                    item { FilterChip(weekView, { chooseView(true) }, label = { Text("Week") }) }
-                    items(weekdays, key = { it.date.toString() }) { day ->
-                        FilterChip(!weekView && selectedDay == day.date.toString(), { selectedDay = day.date.toString(); chooseView(false) },
-                            label = { Text(day.date.format(DateTimeFormatter.ofPattern("EEE"))) })
-                    }
+                if (!weekView) DayStrip(weekdays, selectedDay) { date ->
+                    if (date != null) selectedDay = date.toString()
+                    chooseView(date == null)
                 }
                 if (weekView) key(child.uuid, personal.week.weekStart) {
-                    WeeklyScheduleGrid(personal, Modifier.weight(1f)) { date -> selectedDay = date.toString(); chooseView(false) }
-                } else LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp),
-                    contentPadding = PaddingValues(bottom = 24.dp)) {
-                    personal.week.days.filter { it.date.toString() == selectedDay }.forEach { day ->
-                        item { Text(day.date.format(DateTimeFormatter.ofPattern("EEEE, d MMMM")), style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                        val timeline = personalScheduleTimeline(day, personal.events)
-                        items(timeline, key = { entry -> when (entry) {
-                            is PersonalScheduleEntry.Event -> "${day.date}:event:${entry.event.slug}"
-                            is PersonalScheduleEntry.Lesson -> "${day.date}:lesson:${entry.cell.periodNumber}:${entry.startTime}:${entry.cell.timeRange.endInclusive}"
-                        } }) { entry -> when (entry) {
-                            is PersonalScheduleEntry.Lesson -> LessonPeriodCard(entry.cell, day.date, now)
-                            is PersonalScheduleEntry.Event -> PersonalEventCard(entry.event)
-                        } }
-                        if (timeline.isEmpty()) item { EmptyNotice("No lessons shown", if (groups.entryChoices.orEmpty().isNotEmpty() || groups.choices.values.any { it.hidden || it.variant != null }) "Check your group choices or choose another day." else "Try another day or week.") }
+                    WeeklyScheduleGrid(personal, Modifier.weight(1f), currentTime = now, settings = settings) { date -> selectedDay = date.toString(); chooseView(false) }
+                } else {
+                    val day = personal.week.days.firstOrNull { it.date.toString() == selectedDay }
+                    if (day != null) key(child.uuid, day.date) {
+                        val original = schedule?.week?.days?.firstOrNull { it.date == day.date }
+                        DayAgenda(day, now, Modifier.weight(1f), events = personal.events, original = original) { showGroups = true }
                     }
                 }
             }
-        }
-    }
-}
-
-
-
-@Composable
-private fun PersonalEventCard(event: MobileEvent) {
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)) {
-        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(event.title ?: event.shortTitle ?: "School event", style = MaterialTheme.typography.titleMedium)
-            Text(if (event.isAllDay) "All day" else "${event.from} – ${event.to}", style = MaterialTheme.typography.bodySmall)
-            event.classroom?.takeIf { it.isNotBlank() }?.let { Text("Room $it", style = MaterialTheme.typography.bodyMedium) }
-            event.description?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
-            if (event.isCancelled) Text("Cancelled", color = MaterialTheme.colorScheme.error)
-            LessonWorkDetails(event.evaluation, event.homework.orEmpty())
         }
     }
 }

@@ -4,6 +4,19 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.graphics.luminance
+import com.ravijol1.ibuprofen.ui.theme.AppPalette
+import com.ravijol1.ibuprofen.ui.theme.currentScheme
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -24,6 +37,7 @@ internal fun SettingsScreen(tokens: TokenStore, reminders: Boolean, remindersErr
     proxyEnabled: Boolean, proxyUrl: String, exactAlarmsAllowed: Boolean, notificationsAllowed: Boolean,
     onAllowPreciseReminders: () -> Unit, onOpenNotificationSettings: () -> Unit,
     onRemindersChange: (Boolean) -> Unit,
+    palette: AppPalette, onPaletteChange: (AppPalette) -> Unit,
     themeMode: String, onThemeChange: (String) -> Unit, updates: UpdateUi,
     onProxySave: (Boolean, String) -> Unit) {
     var appearanceExpanded by rememberSaveable { mutableStateOf(false) }
@@ -43,6 +57,7 @@ internal fun SettingsScreen(tokens: TokenStore, reminders: Boolean, remindersErr
     var advanced by rememberSaveable { mutableStateOf(false) }
     var draftEnabled by rememberSaveable(proxyEnabled) { mutableStateOf(proxyEnabled) }
     var draftUrl by rememberSaveable(proxyUrl) { mutableStateOf(proxyUrl) }
+    var invalidUrl by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     val snackbar = LocalNotices.current
     LaunchedEffect(message, snackbar) { message?.let { snackbar?.showSnackbar(it); message = null } }
@@ -51,23 +66,21 @@ internal fun SettingsScreen(tokens: TokenStore, reminders: Boolean, remindersErr
         item { ScreenTitle("Settings") }
         item { SectionLabel("General") }
         item {
-            ExpandRow("Appearance", appearanceExpanded, themeMode) { appearanceExpanded = !appearanceExpanded }
-            if (appearanceExpanded) listOf("System", "Light", "Dark").forEach { mode ->
-                Row(Modifier.fillMaxWidth().selectable(selected = themeMode == mode, role = androidx.compose.ui.semantics.Role.RadioButton,
-                    onClick = { onThemeChange(mode) }).padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(selected = themeMode == mode, onClick = null)
-                    Text(mode, Modifier.padding(start = 12.dp))
-                }
+            ExpandRow("Appearance", appearanceExpanded, if (appearanceExpanded) "" else "${palette.label} · $themeMode") {
+                appearanceExpanded = !appearanceExpanded
             }
+            if (appearanceExpanded) AppearanceOptions(themeMode, onThemeChange, palette, onPaletteChange)
         }
         item {
-            ListItem(headlineContent = { Text("Lesson reminders") }, supportingContent = {
+            ListItem(modifier = Modifier.toggleable(reminders, enabled = child != null || reminders,
+                role = Role.Switch, onValueChange = onRemindersChange),
+                headlineContent = { Text("Lesson reminders") }, supportingContent = {
                 Text(when {
                     child != null -> "5 minutes before class · ${child.displayName ?: child.className ?: "Selected student"}"
                     reminders -> "Paused until you sign in and choose a student"
                     else -> "Sign in and choose a student first"
                 })
-            }, trailingContent = { Switch(reminders, onRemindersChange, enabled = child != null || reminders) })
+            }, trailingContent = { Switch(reminders, null, enabled = child != null || reminders) })
             if (reminders && child != null && !notificationsAllowed)
                 TextButton(onClick = onOpenNotificationSettings) { Text("Allow lesson notifications") }
             if (reminders && child != null && !exactAlarmsAllowed)
@@ -75,9 +88,10 @@ internal fun SettingsScreen(tokens: TokenStore, reminders: Boolean, remindersErr
         }
 
         item {
-            ListItem(headlineContent = { Text("Check for updates") }, supportingContent = {
+            ListItem(modifier = Modifier.toggleable(updates.enabled, role = Role.Switch, onValueChange = updates.setEnabled),
+                headlineContent = { Text("Check for updates") }, supportingContent = {
                 if (updates.enabled) Text(updates.status)
-            }, trailingContent = { Switch(updates.enabled, updates.setEnabled) })
+            }, trailingContent = { Switch(updates.enabled, null) })
             if (updates.enabled) TextButton(onClick = updates.checkNow, enabled = !updates.checking) {
                 Text(if (updates.checking) "Checking…" else "Check now")
             }
@@ -90,20 +104,32 @@ internal fun SettingsScreen(tokens: TokenStore, reminders: Boolean, remindersErr
             item {
                 Card {
                     Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                        Text("Proxy connection", style = MaterialTheme.typography.titleMedium)
-                        Text("Use your self-hosted server for public timetable caching. Your personal eAsistent account connects directly to eAsistent.",
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(draftEnabled, role = Role.Switch) {
+                            draftEnabled = it
+                            invalidUrl = false
+                        }, verticalAlignment = Alignment.CenterVertically) {
                             Text("Enable proxy", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-                            Switch(draftEnabled, { draftEnabled = it })
+                            Switch(draftEnabled, null)
                         }
-                        OutlinedTextField(draftUrl, { draftUrl = it }, label = { Text("Proxy URL") }, placeholder = { Text("https://your-server") },
-                            singleLine = true, modifier = Modifier.fillMaxWidth())
+                        Text("Only public timetables use the proxy. Your account connects directly to eAsistent.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (draftEnabled) OutlinedTextField(draftUrl, { draftUrl = it; invalidUrl = false },
+                            label = { Text("Proxy URL") }, placeholder = { Text("https://your-server") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
+                            isError = invalidUrl, supportingText = if (invalidUrl) ({
+                                Text("Enter a valid address starting with http:// or https://")
+                            }) else null, singleLine = true, modifier = Modifier.fillMaxWidth())
                         Button(onClick = {
-                            if (draftEnabled && NetworkProvider.getProxyApi(draftUrl) == null) {
-                                message = "Enter a valid proxy URL."
-                            } else { onProxySave(draftEnabled, draftUrl.trim()); message = "Settings saved." }
-                        }, modifier = Modifier.fillMaxWidth()) { Text("Save connection") }
+                            val url = if (draftEnabled) draftUrl.trim() else proxyUrl
+                            if (draftEnabled && NetworkProvider.getProxyApi(url) == null) {
+                                invalidUrl = true
+                            } else {
+                                onProxySave(draftEnabled, url)
+                                advanced = false
+                                message = "Connection saved."
+                            }
+                        }, enabled = draftEnabled != proxyEnabled || (draftEnabled && draftUrl.trim() != proxyUrl),
+                            modifier = Modifier.fillMaxWidth()) { Text(if (draftEnabled) "Save connection" else "Disable proxy") }
                     }
                 }
             }
@@ -158,7 +184,7 @@ private fun CacheCard(tokens: TokenStore) {
     }
     if (confirm) AlertDialog(onDismissRequest = { confirm = false },
         title = { Text("Clear offline data?") },
-        text = { Text("Saved timetables, student profiles and grades will need to download again. Your login, preferences and lesson reminders will stay on this device.") },
+        text = { Text("Saved timetables, student profiles, grades and absences will need to download again. Your login, preferences and lesson reminders will stay on this device.") },
         confirmButton = { TextButton(onClick = {
             confirm = false
             bytes = null
@@ -168,4 +194,56 @@ private fun CacheCard(tokens: TokenStore) {
             }
         }) { Text("Clear") } },
         dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } })
+}
+
+@Composable
+private fun AppearanceOptions(mode: String, onMode: (String) -> Unit,
+    palette: AppPalette, onPalette: (AppPalette) -> Unit) {
+    var choosing by rememberSaveable { mutableStateOf(false) }
+    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val modes = listOf("System", "Light", "Dark")
+    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+        modes.forEachIndexed { index, label ->
+            SegmentedButton(selected = mode == label, onClick = { onMode(label) },
+                shape = SegmentedButtonDefaults.itemShape(index, modes.size)) { Text(label) }
+        }
+    }
+    ListItem(modifier = Modifier.clickable { choosing = true },
+        headlineContent = { Text("Color theme") },
+        supportingContent = { Text(palette.label) },
+        trailingContent = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                PaletteSample(MaterialTheme.colorScheme)
+                Icon(painterResource(R.drawable.ic_next), "Choose color theme")
+            }
+        })
+    if (choosing) {
+        val listState = rememberLazyListState(initialFirstVisibleItemIndex = (palette.ordinal - 2).coerceAtLeast(0))
+        AlertDialog(onDismissRequest = { choosing = false }, title = { Text("Color theme") },
+            text = {
+                LazyColumn(Modifier.fillMaxWidth().selectableGroup(), state = listState) {
+                    items(AppPalette.entries, key = { it.name }) { option ->
+                        val selected = option == palette
+                        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp)
+                            .selectable(selected, role = Role.RadioButton) { onPalette(option) },
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            RadioButton(selected, onClick = null)
+                            Text(option.label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                            PaletteSample(option.currentScheme(dark))
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { choosing = false }) { Text("Done") } })
+    }
+}
+
+@Composable
+private fun PaletteSample(scheme: ColorScheme) {
+    Row(Modifier.background(scheme.surfaceContainer, CircleShape).padding(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        listOf(scheme.primary, scheme.secondary, scheme.tertiary).forEach {
+            Spacer(Modifier.size(14.dp).background(it, CircleShape))
+        }
+    }
 }

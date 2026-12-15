@@ -222,6 +222,17 @@ class AuthRepository(private val api: AuthApi, private val store: AuthSessionSto
         return result
     }
 
+    internal suspend fun cachedAbsences(childUuid: String): List<AbsenceDay>? =
+        cachedScheduleData("absences:$childUuid", AbsencesResponse::class.java)?.items
+
+    internal suspend fun getAbsences(childUuid: String): List<AbsenceDay> {
+        val context = captureSession()
+        val response = authorized(context) { api.getAbsences(it, childUuid) }
+        val items = response.checkedItems()
+        saveScheduleData(context, "absences:$childUuid", AbsencesResponse(items))
+        return items
+    }
+
     private fun gradesKey(childUuid: String, hasPlus: Boolean, schoolYear: String?, userId: String? = store.userId): String =
         "$userId:$childUuid:$hasPlus:${gradeSchoolYearStart(schoolYear, LocalDate.now(SCHOOL_ZONE))}"
 
