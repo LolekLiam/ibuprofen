@@ -41,6 +41,10 @@ class MobileApiTest {
                 "/m/school/weeks" -> fixture("weeks.json")
                 "/m/timetable/events" -> fixture("events.json")
                 "/m/overview/basic" -> fixture("overview.json")
+                "/m/absences" -> """{"items":[
+                    {"date":"2026-10-12","missing_count":4,"excused_count":1,"not_excused_count":2,"state":"unmanaged"},
+                    {"date":"2026-10-13","missing_count":2,"excused_count":2,"not_excused_count":0,"state":"managed"}
+                ]}"""
                 "/m/grades/concealed" -> fixture("concealed.json")
                 "/m/me/notifications" -> "{\"items\":[]}"
 
@@ -56,6 +60,38 @@ class MobileApiTest {
         }.build()
         return Retrofit.Builder().baseUrl("https://example.invalid/").client(client)
             .addConverterFactory(GsonConverterFactory.create()).build().create(AuthApi::class.java)
+    }
+
+    @Test fun mixedAbsenceDetailsFollowTheFilterAndKeepOldSummariesReadable() {
+        val history = gson.fromJson("""{"items":[
+            {"date":"2026-10-12","missing_count":3,"excused_count":1,"not_excused_count":1,"hours":[
+                {"from":"09:00","to":"09:45","state":"unmanaged","class_name":"Science"},
+                {"from":"08:00","to":"08:45","state":"excused","class_name":"Math"},
+                {"from":"10:00","to":"10:45","state":"not_excused","class_short_name":"PE"}]},
+            {"date":"2026-10-11","missing_count":1,"excused_count":1,"not_excused_count":0}
+        ]}""", AbsencesResponse::class.java).checkedItems()
+        val mixed = history.first()
+        assertEquals(listOf("08:00", "09:00", "10:00"), mixed.lessonsFor(null).map { it.from })
+        assertEquals("Math", mixed.lessonsFor(AbsenceStatus.Excused).single().subject)
+        assertEquals("Science", mixed.lessonsFor(AbsenceStatus.Unprocessed).single().subject)
+        assertEquals("PE", mixed.lessonsFor(AbsenceStatus.Unexcused).single().shortName)
+        assertTrue(history.last().lessonsFor(null).isEmpty())
+        assertEquals(1, history.last().hours(AbsenceStatus.Excused))
+    }
+
+    @Test fun absencesUseTheSelectedStudentAndCountMixedDaysByStatus() = runBlocking {
+        val requests = ConcurrentLinkedQueue<Request>()
+        val store = MemoryStore()
+        val repo = AuthRepository(api(requests), store)
+        repo.login("example", "synthetic-password")
+        val days = repo.getAbsences("selected-child")
+        val request = requests.last()
+        assertEquals("/m/absences", request.url.encodedPath)
+        assertEquals("true", request.url.queryParameter("wl"))
+        assertEquals("selected-child", request.header("X-Child-Id"))
+        assertEquals("Bearer ${store.accessToken}", request.header("Authorization"))
+        assertEquals(listOf("2026-10-13", "2026-10-12"), days.map { it.date })
+        assertEquals(listOf(3, 2, 1), AbsenceStatus.entries.map { state -> days.sumOf { it.hours(state) } })
     }
 
     @Test fun savedLoginAccountMismatchDoesNotReplaceActiveSession() = runBlocking {

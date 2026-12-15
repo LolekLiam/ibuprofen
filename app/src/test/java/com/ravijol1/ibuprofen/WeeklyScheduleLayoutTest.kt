@@ -17,6 +17,74 @@ class WeeklyScheduleLayoutTest {
     private fun schedule(cells: List<PeriodCell> = emptyList(), events: List<MobileEvent> = emptyList()) =
         PersonalSchedule(TimetableWeek(1, monday, monday.plusDays(6), listOf(TimetableDay(monday, cells))), events)
 
+    @Test fun changingWeeksPreservesWeekdayEvenWhenTodayIsAvailable() {
+        val days = (0L..4L).map { TimetableDay(monday.plusDays(it), emptyList()) }
+        val previousFriday = monday.minusDays(3)
+        assertEquals(monday.plusDays(4).toString(), selectedSchoolDay(days, previousFriday.toString(), monday))
+    }
+
+    @Test fun firstOpenPrefersTodayThenFallsBackToFirstSchoolDay() {
+        val days = (0L..6L).map { TimetableDay(monday.plusDays(it), emptyList()) }
+        val wednesday = monday.plusDays(2)
+        assertEquals(wednesday.toString(), selectedSchoolDay(days, null, wednesday))
+        assertEquals(monday.toString(), selectedSchoolDay(days, null, monday.plusDays(6)))
+        assertNull(selectedSchoolDay(emptyList(), null, monday))
+    }
+
+    @Test fun sharedTimeLabelsShowActualEndEvenForShortLessons() {
+        val week = schedule(listOf(lesson("08:00", "08:20"), lesson("09:00", "09:45")))
+        val next = week.week.days.single().copy(date = monday.plusDays(1))
+        val layout = weeklyScheduleLayout(week.copy(week = week.week.copy(days = week.week.days + next)))
+        assertEquals(listOf(480 to 500, 540 to 585), layout.periodLabels())
+    }
+
+    @Test fun differingLessonTimesUseHourlyScale() {
+        val week = schedule(listOf(lesson("08:00", "08:45")))
+        val next = TimetableDay(monday.plusDays(1), listOf(lesson("08:10", "08:55")))
+        val layout = weeklyScheduleLayout(week.copy(week = week.week.copy(days = week.week.days + next)))
+        assertTrue(layout.periodLabels().isEmpty())
+    }
+
+    @Test fun colorsStayDistinctAcrossWeeksAndThemes() {
+        val first = assignSubjectSlots(emptyList(), (1..24).map { "Subject $it" }.toSet())
+        val next = assignSubjectSlots(first.keys.toList(), setOf("Subject 2", "Another"))
+        assertEquals(first["Subject 2"], next["Subject 2"])
+        assertEquals(25, next.size)
+        for (dark in listOf(false, true)) {
+            assertEquals(25, next.values.map { subjectFill(it, dark) }.distinct().size)
+        }
+    }
+
+    @Test fun subjectIdentityIgnoresRoomTeacherAndCaseButDisambiguatesSharedCodes() {
+        val original = lesson().lessons.single()
+        assertEquals(original.weeklySubjectKey(), original.copy(room = "X", teacher = "Y",
+            subjectTitle = " synthetic SUBJECT ").weeklySubjectKey())
+        assertNotEquals(original.weeklySubjectKey(), original.copy(subjectTitle = "Different").weeklySubjectKey())
+        assertEquals("SYN", original.copy(subjectTitle = null).weeklySubjectKey())
+    }
+
+    @Test fun highlightUsesRealTimesAndSkipsCancelledLessons() {
+        val layout = weeklyScheduleLayout(schedule(listOf(lesson("08:00", "08:15"), lesson("09:00", "09:45", cancelled = true))))
+        val blocks = layout.columns.first().blocks
+        val short = blocks.first().activities.single()
+        assertFalse(short.isRunningAt(479))
+        assertTrue(short.isRunningAt(480))
+        assertFalse(short.isRunningAt(495))
+        assertFalse(blocks.last().activities.single().isRunningAt(550))
+    }
+
+    @Test fun publicPeriodsWithoutTimesStayVisibleOutsideTimedLessons() {
+        val unknown = lesson("00:00", "00:00")
+        val week = schedule(listOf(unknown, lesson()))
+        val column = weeklyScheduleLayout(week).columns.first()
+        assertEquals(480, column.blocks.single().startMinute)
+        assertEquals(PersonalScheduleEntry.Lesson(unknown), column.untimed.single().entry)
+        val entries = personalScheduleTimeline(week.week.days.single(), emptyList())
+        assertEquals(PersonalScheduleEntry.Lesson(unknown), entries.last())
+        assertEquals(ScheduleFocus(0, false, 10), scheduleFocus(entries, LocalTime.of(7, 50)))
+        assertNull(scheduleFocus(entries, LocalTime.of(9, 0)))
+    }
+
     @Test fun alwaysShowsFiveWeekdaysIncludingEmptyDays() {
         val result = weeklyScheduleLayout(schedule())
         assertEquals((0L..4L).map(monday::plusDays), result.columns.map { it.date })

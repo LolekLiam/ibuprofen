@@ -47,4 +47,32 @@ class PersonalScheduleTimelineTest {
         assertEquals("unknown", (timeline.last() as PersonalScheduleEntry.Event).event.slug)
         assertTrue(personalScheduleTimeline(day, emptyList()).isEmpty())
     }
+
+    private fun period(start: String, cancelled: Boolean = false) =
+        PersonalScheduleEntry.Lesson(lesson(start, 1).copy(lessons = listOf(
+            Lesson("TEST", "Subject", null, null, isCancelled = cancelled, teacherFullName = null))))
+
+    @Test fun countdownMovesFromActiveToNextAtTheEndOfClass() {
+        val entries = listOf(period("08:00"), period("09:00"))
+        assertEquals(ScheduleFocus(0, true, 45), scheduleFocus(entries, LocalTime.parse("08:00")))
+        assertEquals(ScheduleFocus(0, true, 1), scheduleFocus(entries, LocalTime.parse("08:44:55")))
+        assertEquals(ScheduleFocus(1, false, 15), scheduleFocus(entries, LocalTime.parse("08:45")))
+        assertNull(scheduleFocus(entries, LocalTime.parse("09:45")))
+    }
+
+    @Test fun focusSkipsCancellationsAllDayAndUnknownTimes() {
+        val entries = listOf(PersonalScheduleEntry.Event(event("all", "00:00", "23:59")),
+            period("08:00", cancelled = true),
+            PersonalScheduleEntry.Event(event("cancelled", "08:40", "09:00").copy(isCancelled = true)),
+            PersonalScheduleEntry.Event(event("assembly", "09:00", "10:00")),
+            PersonalScheduleEntry.Event(event("unknown", "unknown", "unknown")))
+        assertEquals(ScheduleFocus(3, false, 55), scheduleFocus(entries, LocalTime.parse("08:05")))
+        assertNull(scheduleFocus(entries, LocalTime.NOON))
+    }
+
+    @Test fun activeLessonTakesPrecedenceOverLongEvent() {
+        val entries = listOf(PersonalScheduleEntry.Event(event("long", "08:00", "11:00")), period("09:00"))
+        assertEquals(ScheduleFocus(1, true, 30), scheduleFocus(entries, LocalTime.parse("09:15")))
+        assertEquals(ScheduleFocus(0, true, 75), scheduleFocus(entries, LocalTime.parse("09:45")))
+    }
 }

@@ -94,8 +94,26 @@ class WeeklyScheduleGridTest {
             homework = listOf(LessonHomework("2026-11-25", "Practice exercises", "Page 10"))) })
     }
 
+    @Test fun publicAgendaShowsEachClassAndOpensDetailsForOrdinaryLessons() {
+        val cell = schedule.week.days.first().lessonsByPeriod.first() as PeriodCell.WithLessons
+        val lessons = listOf("TEST-A", "TEST-B").map {
+            cell.lessons.single().copy(sourceClassLabel = it, notes = emptyList())
+        }
+        val day = TimetableDay(monday, listOf(cell.copy(lessons = lessons)))
+        compose.setContent { IbuprofenTheme {
+            Box(Modifier.width(320.dp).height(560.dp)) {
+                DayAgenda(day, monday.atTime(8, 15).atZone(SCHOOL_ZONE), Modifier.fillMaxSize(), showClasses = true)
+            }
+        } }
+        compose.onNodeWithText("30 min left", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("TEST-A").assertIsDisplayed()
+        compose.onNodeWithText("TEST-B").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Class: TEST-A").assertExists()
+        compose.onNodeWithText("Class: TEST-B").assertExists()
+    }
+
     @Test fun dailyLessonOpensAssessmentAndHomeworkDetails() {
-        compose.setContent { IbuprofenTheme { LessonPeriodCard(cellWithWork(), monday, monday.atTime(8, 15).atZone(SCHOOL_ZONE)) } }
+        compose.setContent { IbuprofenTheme { DayAgenda(TimetableDay(monday, listOf(cellWithWork())), monday.atTime(8, 15).atZone(SCHOOL_ZONE), Modifier.fillMaxSize()) } }
         compose.onNodeWithText("Assessment").assertExists()
         compose.onNodeWithText("Homework").assertExists()
         compose.onNodeWithText("Synthetic subject").performClick()
